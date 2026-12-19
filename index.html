@@ -419,6 +419,30 @@
   .skin-vis[aria-checked="true"] svg { opacity: 1; }
   .skin-item[data-hidden="true"] .thumb canvas { opacity: 0.3; }
 
+  .skin-del {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    display: grid;
+    place-items: center;
+    background: rgba(18, 20, 26, 0.85);
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    border-radius: 7px;
+    color: #fff;
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity .12s, background .12s;
+  }
+  .skin-del svg { width: 16px; height: 16px; }
+  .skin-item:hover .skin-del,
+  .skin-item:focus-within .skin-del,
+  .skin-del:focus-visible { opacity: 1; }
+  .skin-del:hover { background: #dc2626; border-color: #dc2626; }
+  @media (hover: none) { .skin-del { opacity: 1; } }
+
   .menu-btn {
     flex: none;
     height: 40px;
@@ -492,6 +516,10 @@
   }
   .drop-box strong { display: block; font-size: 20px; margin-bottom: 6px; }
   .drop-box span { color: var(--muted); font-size: 14px; }
+
+  /* ---------- Galeria do site ---------- */
+  .gal-bar { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+  .gal-bar .hex { padding: 9px 12px; }
 
   /* ---------- Skins salvas ---------- */
   .lib-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
@@ -708,6 +736,17 @@
         <input type="checkbox" id="shadeToggle" checked>
         Sombreamento suave
       </label>
+    </div>
+
+    <div class="panel">
+      <h2>Galeria do site</h2>
+      <div class="gal-bar">
+        <input type="search" id="galSearch" class="hex" placeholder="Buscar skin" aria-label="Buscar na galeria" autocomplete="off">
+        <button class="btn" id="galReload">Atualizar</button>
+      </div>
+      <div class="lib-grid" id="galGrid"></div>
+      <p class="lib-empty" id="galMsg"></p>
+      <p class="hint">Skins da pasta <b>skin</b> do repositório. Clique numa skin para abrir como nova camada ou use o marcador para guardá-la nas suas skins salvas.</p>
     </div>
 
     <div class="panel">
@@ -1293,6 +1332,22 @@
     scheduleSave();
   }
 
+  const TRASH_SVG =
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 7V4h4v3m-8 0l1 13h8l1-13" fill="none" ' +
+    'stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+  function removeSkin(i) {
+    if (skins.length <= 1) { flash('É preciso manter pelo menos uma skin.'); return; }
+    if (!confirm('Excluir "' + skins[i].name + '"? Isso não pode ser desfeito.')) return;
+    skins.splice(i, 1);
+    let next = activeIdx;
+    if (i < activeIdx) next = activeIdx - 1;
+    else if (i === activeIdx) next = Math.min(i, skins.length - 1);
+    selectSkin(next);
+    renderSkinList();
+    recomposite();
+  }
+
   function renderSkinList() {
     skinList.textContent = '';
 
@@ -1337,6 +1392,18 @@
       });
 
       item.append(sel, vis);
+
+      // Lixeira no canto superior direito (só aparece se houver mais de uma skin)
+      if (skins.length > 1) {
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.className = 'skin-del';
+        del.title = 'Excluir ' + s.name;
+        del.setAttribute('aria-label', 'Excluir ' + s.name);
+        del.innerHTML = TRASH_SVG;
+        del.addEventListener('click', e => { e.stopPropagation(); removeSkin(i); });
+        item.appendChild(del);
+      }
       skinList.appendChild(item);
 
       s.thumb = c;
@@ -1418,12 +1485,7 @@
       recomposite();
     },
     remove() {
-      if (skins.length <= 1) return;
-      if (!confirm('Excluir "' + activeSkin().name + '"? Isso não pode ser desfeito.')) return;
-      skins.splice(activeIdx, 1);
-      selectSkin(Math.min(activeIdx, skins.length - 1));
-      renderSkinList();
-      recomposite();
+      removeSkin(activeIdx);
     }
   };
 
@@ -1611,7 +1673,7 @@
   });
 
   document.addEventListener('paste', e => {
-    if (e.target === hexInput) return;
+    if (e.target.matches && e.target.matches('input[type="text"], input[type="search"]')) return;
     const files = e.clipboardData && e.clipboardData.files;
     if (files && files.length) { e.preventDefault(); importFiles(files); }
   });
@@ -1817,6 +1879,180 @@
     libFileInput.value = '';
     if (f) importBackup(f);
   });
+
+  /* ============================================================
+     Galeria do site: lê os PNGs da pasta "skin" do repositório (API do GitHub)
+     ============================================================ */
+  const GALLERY_DIR = 'skin';
+  const GALLERY_MAX = 80;
+  const GALLERY_CACHE = 'editor-skins-3d.gallery.v1';
+  const galGrid = document.getElementById('galGrid');
+  const galMsg = document.getElementById('galMsg');
+  const galSearch = document.getElementById('galSearch');
+  let galleryItems = [];
+
+  // No GitHub Pages descobre dono e repositório pelo endereço; fora dele usa o repositório padrão
+  function repoInfo() {
+    const host = location.hostname;
+    if (host.endsWith('.github.io')) {
+      const repo = location.pathname.split('/')[1];
+      if (repo) return { owner: host.split('.')[0], repo };
+    }
+    return { owner: 'Talvezpudim', repo: 'Editor-de-Skin-Minecraft' };
+  }
+
+  const prettyName = file => file.replace(/\.[a-z0-9]+$/i, '').replace(/[-_]+/g, ' ').trim() || 'Skin';
+
+  function buildGallery(files) {
+    galleryItems = files.map(f => {
+      const g = { file: f.name, title: prettyName(f.name), cv: document.createElement('canvas'), ok: false, bad: false };
+      g.cv.width = 16; g.cv.height = 32;
+      g.img = new Image();
+      g.img.crossOrigin = 'anonymous';
+      g.img.onload = () => {
+        const w = g.img.width, h = g.img.height;
+        if (w === TEX && (h === TEX || h === TEX / 2)) {
+          g.ok = true;
+          // 64x32 (modelo antigo): converte numa tela temporária só para a miniatura
+          if (h === TEX / 2) {
+            const t = document.createElement('canvas');
+            t.width = t.height = TEX;
+            convertLegacy(t.getContext('2d'), g.img);
+            drawFigure(g.cv, t);
+          } else {
+            drawFigure(g.cv, g.img);
+          }
+        } else {
+          g.bad = true;
+          renderGallery();
+        }
+      };
+      g.img.onerror = () => { g.bad = true; renderGallery(); };
+      g.img.src = f.url;
+      return g;
+    });
+    renderGallery();
+  }
+
+  function galleryToSkin(g) {
+    if (!g.ok) { flash('Essa skin ainda está carregando.'); return null; }
+    const sk = createSkin(g.title.slice(0, 24));
+    if (g.img.height === TEX / 2) convertLegacy(sk.ctx, g.img); else sk.ctx.drawImage(g.img, 0, 0);
+    return sk;
+  }
+
+  function renderGallery() {
+    galGrid.textContent = '';
+    const q = galSearch.value.trim().toLowerCase();
+    const list = galleryItems.filter(g => !g.bad && (!q || g.title.toLowerCase().includes(q)));
+
+    if (!galleryItems.length) return;             // a mensagem de estado já está na tela
+    galMsg.hidden = list.length > 0;
+    if (!list.length) galMsg.textContent = q ? 'Nenhuma skin com esse nome.' : 'Nenhuma skin válida na pasta (use PNG de 64 × 64 ou 64 × 32).';
+
+    list.forEach(g => {
+      const card = document.createElement('div');
+      card.className = 'lib-card';
+
+      const open = document.createElement('button');
+      open.type = 'button';
+      open.className = 'lib-thumb';
+      open.title = 'Abrir "' + g.title + '" como nova camada';
+      open.setAttribute('aria-label', 'Abrir ' + g.title);
+      open.appendChild(g.cv);
+      open.addEventListener('click', () => {
+        if (skins.length >= MAX_SKINS) { flash('Limite de ' + MAX_SKINS + ' skins atingido.'); return; }
+        const sk = galleryToSkin(g);
+        if (sk) { insertSkin(sk); flash('"' + g.title + '" aberta como nova camada.'); }
+      });
+
+      const name = document.createElement('div');
+      name.className = 'lib-name';
+      name.textContent = g.title;
+      name.title = g.file;
+
+      const tools = document.createElement('div');
+      tools.className = 'lib-tools';
+      const mk = (label, svg, fn) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'lib-ico';
+        b.title = label;
+        b.setAttribute('aria-label', label + ': ' + g.title);
+        b.innerHTML = svg;
+        b.addEventListener('click', fn);
+        return b;
+      };
+
+      const BOOKMARK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10v16l-5-3.5L7 20V4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>';
+
+      tools.append(
+        mk('Guardar nas minhas skins', BOOKMARK, () => {
+          const id = 'site:' + g.file;
+          if (library.some(e => e.id === id)) { flash('"' + g.title + '" já está nas suas skins salvas.'); return; }
+          if (library.length >= MAX_LIB) { flash('Limite de ' + MAX_LIB + ' skins salvas atingido.'); return; }
+          const sk = galleryToSkin(g);
+          if (!sk) return;
+          library.unshift({ id, name: g.title.slice(0, 24), fav: false, ts: Date.now(), data: sk.canvas.toDataURL('image/png') });
+          if (persistLibrary()) { renderLibrary(); flash('"' + g.title + '" guardada nas suas skins salvas.'); }
+          else library.shift();
+        }),
+        mk('Baixar PNG', ICON.down, () => {
+          const sk = galleryToSkin(g);
+          if (sk) downloadDataUrl(sk.canvas.toDataURL('image/png'), slug(g.title) + '.png');
+        })
+      );
+
+      card.append(open, name, tools);
+      galGrid.appendChild(card);
+    });
+  }
+
+  async function loadGallery(force) {
+    const { owner, repo } = repoInfo();
+    galGrid.textContent = '';
+    galMsg.hidden = false;
+    galMsg.textContent = 'Carregando a galeria…';
+    galleryItems = [];
+
+    try {
+      let files = null;
+
+      // guarda a lista por 10 minutos: a API do GitHub limita consultas sem login
+      if (!force) {
+        try {
+          const c = JSON.parse(sessionStorage.getItem(GALLERY_CACHE));
+          if (c && c.repo === owner + '/' + repo && Date.now() - c.t < 600000) files = c.files;
+        } catch (err) { /* sem cache */ }
+      }
+
+      if (!files) {
+        const res = await fetch('https://api.github.com/repos/' + owner + '/' + repo + '/contents/' + GALLERY_DIR);
+        if (res.status === 404) { galMsg.textContent = 'A pasta "' + GALLERY_DIR + '" não foi encontrada no repositório.'; return; }
+        if (res.status === 403) { galMsg.textContent = 'O GitHub limitou as consultas por agora. Tente de novo em alguns minutos.'; return; }
+        if (!res.ok) throw new Error('http ' + res.status);
+        const data = await res.json();
+        files = data
+          .filter(f => f.type === 'file' && /\.png$/i.test(f.name) && f.download_url)
+          .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { numeric: true }))
+          .slice(0, GALLERY_MAX)
+          .map(f => ({ name: f.name, url: f.download_url }));
+        try { sessionStorage.setItem(GALLERY_CACHE, JSON.stringify({ t: Date.now(), repo: owner + '/' + repo, files })); } catch (err) { /* ignora */ }
+      }
+
+      if (!files.length) {
+        galMsg.textContent = 'Nenhuma skin na pasta "' + GALLERY_DIR + '" ainda. Envie PNGs de 64 × 64 para ela no GitHub.';
+        return;
+      }
+      galMsg.hidden = true;
+      buildGallery(files);
+    } catch (err) {
+      galMsg.textContent = 'Não foi possível carregar a galeria. Verifique sua conexão.';
+    }
+  }
+
+  galSearch.addEventListener('input', renderGallery);
+  document.getElementById('galReload').addEventListener('click', () => loadGallery(true));
 
   /* ============================================================
      Raycast: do ponto do mouse até o pixel exato da textura
@@ -2090,7 +2326,7 @@
 
   /* ---------- Atalhos ---------- */
   document.addEventListener('keydown', e => {
-    if (e.target === hexInput) return;
+    if (e.target.matches && e.target.matches('input[type="text"], input[type="search"]')) return;
     const k = e.key.toLowerCase();
 
     if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
@@ -2129,6 +2365,7 @@
   updateCursorStyle();
 
   renderLibrary();
+  loadGallery(false);
 
   loadSaved().then(saved => {
     if (saved) {
