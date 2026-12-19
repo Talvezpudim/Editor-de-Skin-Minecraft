@@ -1,0 +1,1617 @@
+(() => {
+  'use strict';
+
+  const TEX = 64;
+  const MAX_UNDO = 50;
+  const DEFAULT_NOTE = 'Botão direito ou Espaço: girar · Roda: zoom';
+
+  const stage = document.getElementById('stage');
+  const coordsEl = document.getElementById('coords');
+  const noteEl = document.getElementById('note');
+  const failEl = document.getElementById('fail');
+
+  noteEl.textContent = DEFAULT_NOTE;
+
+  if (typeof THREE === 'undefined') { failEl.hidden = false; return; }
+
+  let renderer;
+  try {
+    renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  } catch (err) {
+    failEl.hidden = false;
+    return;
+  }
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setClearColor(0x000000, 0);
+  stage.prepend(renderer.domElement);
+  const dom = renderer.domElement;
+
+  /* ============================================================
+     Textura da skin (64x64) — é nela que a pintura acontece
+     ============================================================ */
+  const skinCanvas = document.createElement('canvas');
+  skinCanvas.width = skinCanvas.height = TEX;
+  // skinCanvas é o resultado final: a composição de todas as skins visíveis.
+  // É ele que vira a textura do 3D e o PNG baixado.
+  const compCtx = skinCanvas.getContext('2d', { willReadFrequently: true });
+  // ctx aponta para a skin ativa: é nela que a pintura acontece.
+  let ctx = null;
+
+  const texture = new THREE.CanvasTexture(skinCanvas);
+  texture.magFilter = THREE.NearestFilter;
+  texture.minFilter = THREE.NearestFilter;
+  texture.generateMipmaps = false;
+
+  function refreshTexture() {
+    recomposite();
+    drawThumb(activeSkin());
+  }
+
+  // Skin inspirada no Steve, gerada por código (formato moderno 64x64)
+  function drawSteve() {
+    const R = (x, y, w, h, c) => { ctx.fillStyle = c; ctx.fillRect(x, y, w, h); };
+    const SKIN = '#c58c68', SKIN_D = '#a8704f', HAIR = '#3b2a1a', MOUTH = '#7b4a34';
+    const SHIRT = '#2aa7b0', PANTS = '#3a3f9c', SHOE = '#6d6d6d';
+
+    ctx.clearRect(0, 0, TEX, TEX);
+
+    // Cabeça
+    R(0, 0, 32, 16, SKIN);
+    R(8, 0, 8, 8, HAIR);          // topo
+    R(24, 8, 8, 8, HAIR);         // trás
+    R(8, 8, 8, 2, HAIR);          // franja
+    R(0, 8, 8, 3, HAIR);          // lados (parte de cima)
+    R(16, 8, 8, 3, HAIR);
+    R(0, 8, 3, 8, HAIR);          // lados (parte de trás)
+    R(21, 8, 3, 8, HAIR);
+    R(8, 14, 8, 2, SKIN_D);       // queixo
+    R(10, 14, 4, 1, MOUTH);       // boca
+    R(9, 12, 1, 1, '#ffffff');    // olhos
+    R(10, 12, 1, 1, '#4b3fa8');
+    R(13, 12, 1, 1, '#4b3fa8');
+    R(14, 12, 1, 1, '#ffffff');
+
+    // Corpo
+    R(16, 16, 24, 16, SHIRT);
+
+    // Braço direito e esquerdo
+    R(40, 16, 16, 16, SKIN);
+    R(44, 16, 8, 4, SHIRT);
+    R(40, 20, 16, 4, SHIRT);
+    R(32, 48, 16, 16, SKIN);
+    R(36, 48, 8, 4, SHIRT);
+    R(32, 52, 16, 4, SHIRT);
+
+    // Perna direita e esquerda
+    R(0, 16, 16, 16, PANTS);
+    R(0, 28, 16, 4, SHOE);
+    R(8, 16, 4, 4, SHOE);
+    R(16, 48, 16, 16, PANTS);
+    R(16, 60, 16, 4, SHOE);
+    R(24, 48, 4, 4, SHOE);
+  }
+
+  /* ============================================================
+     Cena, câmera e orbitação
+     ============================================================ */
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(35, 1, 0.1, 500);
+
+  const DEFAULT_ORBIT = { theta: 0.55, phi: 1.4, radius: 80 };
+  const orbit = { ...DEFAULT_ORBIT, target: new THREE.Vector3(0, 16, 0) };
+
+  let dirty = true;
+  function invalidate() { dirty = true; }
+
+  function updateCamera() {
+    const sp = Math.sin(orbit.phi);
+    camera.position.set(
+      orbit.target.x + orbit.radius * sp * Math.sin(orbit.theta),
+      orbit.target.y + orbit.radius * Math.cos(orbit.phi),
+      orbit.target.z + orbit.radius * sp * Math.cos(orbit.theta)
+    );
+    camera.lookAt(orbit.target);
+    invalidate();
+  }
+
+  function zoom(factor) {
+    orbit.radius = Math.min(180, Math.max(28, orbit.radius * factor));
+    updateCamera();
+  }
+
+  function resize() {
+    const w = stage.clientWidth, h = stage.clientHeight;
+    if (!w || !h) return;
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    invalidate();
+  }
+
+  /* ============================================================
+     Modelo: cada parte do corpo vira duas caixas (base e externa),
+     com UVs montados exatamente como o layout de skin 64x64
+     ============================================================ */
+  const PARTS = [
+    { label: 'Cabeça',          w: 8, h: 8,  d: 8, base: [0, 0],   outer: [32, 0],  pos: [0, 28, 0],  grow: 0.5 },
+    { label: 'Corpo',           w: 8, h: 12, d: 4, base: [16, 16], outer: [16, 32], pos: [0, 18, 0],  grow: 0.25 },
+    { label: 'Braço direito',   arm: true, w: 4, h: 12, d: 4, base: [40, 16], outer: [40, 32], pos: [-6, 18, 0], grow: 0.25 },
+    { label: 'Braço esquerdo',  arm: true, w: 4, h: 12, d: 4, base: [32, 48], outer: [48, 48], pos: [6, 18, 0],  grow: 0.25 },
+    { label: 'Perna direita',   w: 4, h: 12, d: 4, base: [0, 16],  outer: [0, 32],  pos: [-2, 6, 0],  grow: 0.25 },
+    { label: 'Perna esquerda',  w: 4, h: 12, d: 4, base: [16, 48], outer: [0, 48],  pos: [2, 6, 0],   grow: 0.25 }
+  ];
+
+  // Seis faces da caixa. Para cada uma: a região da textura (rect) e onde
+  // ficam, no espaço 3D, os cantos da imagem (tl, tr, bl, br).
+  function faceSpecs(w, h, d, u, v, hx, hy, hz) {
+    return [
+      { n: [0, 0, 1],  shade: 0.92, rect: [u + d, v + d, w, h],
+        tl: [-hx, hy, hz],  tr: [hx, hy, hz],   bl: [-hx, -hy, hz],  br: [hx, -hy, hz] },   // frente
+      { n: [0, 0, -1], shade: 0.92, rect: [u + 2 * d + w, v + d, w, h],
+        tl: [hx, hy, -hz],  tr: [-hx, hy, -hz], bl: [hx, -hy, -hz],  br: [-hx, -hy, -hz] }, // costas
+      { n: [-1, 0, 0], shade: 0.8,  rect: [u, v + d, d, h],
+        tl: [-hx, hy, -hz], tr: [-hx, hy, hz],  bl: [-hx, -hy, -hz], br: [-hx, -hy, hz] },  // lado direito do boneco
+      { n: [1, 0, 0],  shade: 0.8,  rect: [u + d + w, v + d, d, h],
+        tl: [hx, hy, hz],   tr: [hx, hy, -hz],  bl: [hx, -hy, hz],   br: [hx, -hy, -hz] },  // lado esquerdo do boneco
+      { n: [0, 1, 0],  shade: 1.0,  rect: [u + d, v, w, d],
+        tl: [-hx, hy, -hz], tr: [hx, hy, -hz],  bl: [-hx, hy, hz],   br: [hx, hy, hz] },    // topo
+      { n: [0, -1, 0], shade: 0.65, rect: [u + d + w, v, w, d],
+        tl: [-hx, -hy, -hz], tr: [hx, -hy, -hz], bl: [-hx, -hy, hz], br: [hx, -hy, hz] }    // base
+    ];
+  }
+
+  function buildBox(part, u, v, grow) {
+    const hx = part.w / 2 + grow, hy = part.h / 2 + grow, hz = part.d / 2 + grow;
+    const specs = faceSpecs(part.w, part.h, part.d, u, v, hx, hy, hz);
+
+    const pos = [], uv = [], col = [], idx = [], faces = [];
+
+    specs.forEach((f, i) => {
+      const [rx, ry, rw, rh] = f.rect;
+      const corners = [f.tl, f.tr, f.br, f.bl];
+      const uvs = [[rx, ry], [rx + rw, ry], [rx + rw, ry + rh], [rx, ry + rh]];
+
+      corners.forEach((c, k) => {
+        pos.push(c[0], c[1], c[2]);
+        uv.push(uvs[k][0] / TEX, 1 - uvs[k][1] / TEX);
+        col.push(f.shade, f.shade, f.shade);
+      });
+
+      // Garante que o triângulo aponte para fora da caixa
+      const A = new THREE.Vector3(...f.tl), B = new THREE.Vector3(...f.tr), C = new THREE.Vector3(...f.br);
+      const normal = new THREE.Vector3().subVectors(B, A).cross(new THREE.Vector3().subVectors(C, B));
+      const outward = new THREE.Vector3(...f.n);
+      const b = i * 4;
+      if (normal.dot(outward) > 0) idx.push(b, b + 1, b + 2, b, b + 2, b + 3);
+      else idx.push(b, b + 2, b + 1, b, b + 3, b + 2);
+
+      faces.push({
+        rect: f.rect,
+        tl: A,
+        tr: B,
+        bl: new THREE.Vector3(...f.bl),
+        n: outward
+      });
+    });
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    geo.setIndex(idx);
+    return { geo, faces };
+  }
+
+  const materials = {
+    base:  new THREE.MeshBasicMaterial({ map: texture, transparent: true, alphaTest: 0.01, vertexColors: true }),
+    outer: new THREE.MeshBasicMaterial({ map: texture, transparent: true, alphaTest: 0.01, vertexColors: true })
+  };
+
+  const layers = { base: [], outer: [] };
+  const meshesByPart = [];      // meshesByPart[i] = { base, outer }
+  const model = new THREE.Group();
+
+  PARTS.forEach((part, i) => {
+    meshesByPart[i] = {};
+    ['base', 'outer'].forEach(layer => {
+      const [u, v] = part[layer];
+      const grow = layer === 'outer' ? part.grow : 0;
+      const { geo, faces } = buildBox(part, u, v, grow);
+      const mesh = new THREE.Mesh(geo, materials[layer]);
+      mesh.position.set(part.pos[0], part.pos[1], part.pos[2]);
+      mesh.renderOrder = layer === 'outer' ? 1 : 0;
+      mesh.userData = { faces, label: part.label, layer };
+      model.add(mesh);
+      layers[layer].push(mesh);
+      meshesByPart[i][layer] = mesh;
+    });
+  });
+  scene.add(model);
+
+  // Marca no chão para dar noção de profundidade
+  (function addGround() {
+    const c = document.createElement('canvas');
+    c.width = c.height = 128;
+    const g = c.getContext('2d');
+    const grad = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+    grad.addColorStop(0, 'rgba(94, 234, 212, 0.22)');
+    grad.addColorStop(1, 'rgba(94, 234, 212, 0)');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, 128, 128);
+    const ground = new THREE.Mesh(
+      new THREE.PlaneGeometry(40, 40),
+      new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false })
+    );
+    ground.rotation.x = -Math.PI / 2;
+    ground.position.y = -0.05;
+    scene.add(ground);
+  })();
+
+  // Contorno do pixel sob o mouse
+  const cursorGeo = new THREE.BufferGeometry();
+  cursorGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(12), 3));
+  const cursorMat = new THREE.LineBasicMaterial({ color: 0xffffff });
+  const cursor = new THREE.LineLoop(cursorGeo, cursorMat);
+  cursor.visible = false;
+  cursor.renderOrder = 10;
+  cursor.frustumCulled = false;
+  scene.add(cursor);
+
+  scene.updateMatrixWorld(true);
+
+  /* ============================================================
+     Estado do editor
+     ============================================================ */
+  let color = '#4f9dff';
+  let tool = 'paint';
+  let spaceDown = false;
+  let brushSize = 1;
+  let strokePushed = false;
+  let mode = null;            // 'paint' | 'orbit' | null
+  let lastX = 0, lastY = 0;
+
+  const colorPicker = document.getElementById('colorPicker');
+  const hexInput = document.getElementById('hexInput');
+  const swatchBox = document.getElementById('swatches');
+  const toolButtons = document.querySelectorAll('.tool');
+  const shadeToggle = document.getElementById('shadeToggle');
+  const bodyMap = document.getElementById('bodyMap');
+  const modelButtons = document.querySelectorAll('.seg[data-model]');
+  const fileInput = document.getElementById('fileInput');
+
+  let noteTimer = null;
+  function flash(msg) {
+    noteEl.textContent = msg;
+    clearTimeout(noteTimer);
+    noteTimer = setTimeout(() => { noteEl.textContent = DEFAULT_NOTE; }, 3500);
+  }
+
+  /* ---------- Cor ---------- */
+  const PALETTE = [
+    '#000000', '#ffffff', '#6b6b6b', '#b8b8b8',
+    '#f1c9a5', '#d99c73', '#a86b45', '#6e4326',
+    '#3b2414', '#8b5a2b', '#e6c229', '#d94141',
+    '#e8832b', '#4caf50', '#1e6b3a', '#5eead4',
+    '#4f9dff', '#2b4fa8', '#7c4dff', '#b04dd6',
+    '#ff7eb6', '#14161c', '#3f3f46', '#c9a46c'
+  ];
+
+  PALETTE.forEach(c => {
+    const b = document.createElement('button');
+    b.className = 'swatch';
+    b.style.background = c;
+    b.setAttribute('aria-label', 'Usar cor ' + c);
+    b.addEventListener('click', () => { setColor(c); setTool('paint'); });
+    swatchBox.appendChild(b);
+  });
+
+  function setColor(c) {
+    color = c.toLowerCase();
+    colorPicker.value = color;
+    hexInput.value = color;
+    hexInput.removeAttribute('aria-invalid');
+  }
+
+  colorPicker.addEventListener('input', e => setColor(e.target.value));
+
+  hexInput.addEventListener('input', e => {
+    let v = e.target.value.trim();
+    if (!v.startsWith('#')) v = '#' + v;
+    if (/^#[0-9a-f]{6}$/i.test(v)) {
+      color = v.toLowerCase();
+      colorPicker.value = color;
+      hexInput.removeAttribute('aria-invalid');
+    } else {
+      hexInput.setAttribute('aria-invalid', 'true');
+    }
+  });
+
+  /* ---------- Ferramentas ---------- */
+  function updateCursorStyle() {
+    dom.style.cursor = (tool === 'orbit' || spaceDown) ? 'grab' : 'crosshair';
+  }
+
+  function setTool(t) {
+    tool = t;
+    toolButtons.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.tool === t)));
+    updateCursorStyle();
+    hideCursor();
+  }
+
+  toolButtons.forEach(b => b.addEventListener('click', () => setTool(b.dataset.tool)));
+
+  /* ---------- Visibilidade: camadas e partes ---------- */
+  const layerVisible = { base: true, outer: true };
+  const partVisible = PARTS.map(() => true);
+  const partButtons = [];
+  let previewQueued = false;
+
+  const layerRows = {};
+  document.querySelectorAll('.layer-row').forEach(row => {
+    layerRows[row.dataset.layer] = { vis: row.querySelector('input') };
+  });
+
+  function applyVisibility() {
+    meshesByPart.forEach((pair, i) => {
+      pair.base.visible = partVisible[i] && layerVisible.base;
+      pair.outer.visible = partVisible[i] && layerVisible.outer;
+    });
+    invalidate();
+    schedulePreview();
+  }
+
+  function setLayerVisible(l, on) {
+    layerVisible[l] = on;
+    layerRows[l].vis.checked = on;
+    applyVisibility();
+    hideCursor();
+  }
+
+  Object.entries(layerRows).forEach(([name, row]) => {
+    row.vis.addEventListener('change', () => setLayerVisible(name, row.vis.checked));
+  });
+
+  function applyShading() {
+    Object.values(materials).forEach(m => {
+      m.vertexColors = shadeToggle.checked;
+      m.needsUpdate = true;
+    });
+    invalidate();
+  }
+  shadeToggle.addEventListener('change', applyShading);
+
+  /* ---------- Mapa de partes do corpo (vista frontal) ---------- */
+  const BODY_SCALE = 5;
+  const CHECK_SVG =
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" ' +
+    'stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+  function buildBodyMap() {
+    bodyMap.textContent = '';
+    partButtons.length = 0;
+
+    const makePart = i => {
+      const p = PARTS[i];
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'part';
+      btn.title = p.label;
+      btn.setAttribute('role', 'checkbox');
+      btn.setAttribute('aria-label', p.label);
+      btn.setAttribute('aria-checked', String(partVisible[i]));
+      btn.style.width = p.w * BODY_SCALE + 'px';
+      btn.style.height = p.h * BODY_SCALE + 'px';
+
+      const c = document.createElement('canvas');
+      c.width = p.w;
+      c.height = p.h;
+      btn.appendChild(c);
+      btn.insertAdjacentHTML('beforeend', CHECK_SVG);
+
+      btn.addEventListener('click', () => {
+        partVisible[i] = !partVisible[i];
+        btn.setAttribute('aria-checked', String(partVisible[i]));
+        applyVisibility();
+        hideCursor();
+      });
+
+      partButtons[i] = { btn, canvas: c };
+      return btn;
+    };
+
+    // Vista de frente: o braço direito do boneco fica à esquerda da tela
+    [[0], [2, 1, 3], [4, 5]].forEach(ids => {
+      const row = document.createElement('div');
+      row.className = 'body-row';
+      ids.forEach(i => row.appendChild(makePart(i)));
+      bodyMap.appendChild(row);
+    });
+    schedulePreview();
+  }
+
+  // Desenha em cada botão a frente da parte, tirada da própria textura
+  function drawPreview() {
+    PARTS.forEach((p, i) => {
+      const pb = partButtons[i];
+      if (!pb) return;
+      const c = pb.canvas.getContext('2d');
+      c.clearRect(0, 0, p.w, p.h);
+      c.imageSmoothingEnabled = false;
+      ['base', 'outer'].forEach(layer => {
+        if (!layerVisible[layer]) return;
+        const [u, v] = p[layer];
+        c.drawImage(skinCanvas, u + p.d, v + p.d, p.w, p.h, 0, 0, p.w, p.h);
+      });
+    });
+  }
+
+  function schedulePreview() {
+    if (previewQueued) return;
+    previewQueued = true;
+    requestAnimationFrame(() => { previewQueued = false; drawPreview(); });
+  }
+
+  /* ---------- Modelo: clássico (braço de 4 px) ou slim (3 px) ---------- */
+  let isSlim = false;
+  function setModel(slim) {
+    isSlim = slim;
+    modelButtons.forEach(b =>
+      b.setAttribute('aria-pressed', String((b.dataset.model === 'slim') === slim))
+    );
+
+    PARTS.forEach((p, i) => {
+      if (!p.arm) return;
+      p.w = slim ? 3 : 4;
+      p.pos[0] = Math.sign(p.pos[0]) * (4 + p.w / 2);   // encosta o braço no corpo
+
+      ['base', 'outer'].forEach(layer => {
+        const mesh = meshesByPart[i][layer];
+        const [u, v] = p[layer];
+        const { geo, faces } = buildBox(p, u, v, layer === 'outer' ? p.grow : 0);
+        mesh.geometry.dispose();
+        mesh.geometry = geo;
+        mesh.userData.faces = faces;
+        mesh.position.set(p.pos[0], p.pos[1], p.pos[2]);
+      });
+    });
+
+    scene.updateMatrixWorld(true);
+    buildBodyMap();
+    hideCursor();
+    invalidate();
+    scheduleSave();
+  }
+
+  modelButtons.forEach(b =>
+    b.addEventListener('click', () => setModel(b.dataset.model === 'slim'))
+  );
+
+  /* ---------- Várias skins (pilha de camadas, como no Nova Skin) ---------- */
+  const MAX_SKINS = 12;
+  const skins = [];            // índice 0 = topo da pilha
+  let activeIdx = 0;
+  let skinCounter = 0;
+
+  const skinList = document.getElementById('skinList');
+  const skinMenuBtn = document.getElementById('skinMenuBtn');
+  const skinMenu = document.getElementById('skinMenu');
+
+  const activeSkin = () => skins[activeIdx];
+
+  function createSkin(name) {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = TEX;
+    skinCounter++;
+    return {
+      name: name || 'Skin ' + skinCounter,
+      canvas,
+      ctx: canvas.getContext('2d', { willReadFrequently: true }),
+      visible: true,
+      undo: [],
+      redo: [],
+      thumb: null
+    };
+  }
+
+  function drawThumb(s) {
+    if (!s || !s.thumb) return;
+    const t = s.thumb.getContext('2d');
+    t.clearRect(0, 0, TEX, TEX);
+    t.drawImage(s.canvas, 0, 0);
+  }
+
+  // Junta as skins visíveis, de baixo para cima, na textura que o 3D usa
+  function recomposite() {
+    compCtx.clearRect(0, 0, TEX, TEX);
+    for (let i = skins.length - 1; i >= 0; i--) {
+      if (skins[i].visible) compCtx.drawImage(skins[i].canvas, 0, 0);
+    }
+    texture.needsUpdate = true;
+    invalidate();
+    schedulePreview();
+    scheduleSave();
+  }
+
+  function selectSkin(i) {
+    activeIdx = clamp(i, 0, skins.length - 1);
+    ctx = skins[activeIdx].ctx;
+    skinList.querySelectorAll('.skin-select').forEach((b, k) =>
+      b.setAttribute('aria-pressed', String(k === activeIdx))
+    );
+    updateMenuState();
+    hideCursor();
+    scheduleSave();
+  }
+
+  const TRASH_SVG =
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 7V4h4v3m-8 0l1 13h8l1-13" fill="none" ' +
+    'stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+  function removeSkin(i) {
+    if (skins.length <= 1) { flash('É preciso manter pelo menos uma skin.'); return; }
+    if (!confirm('Excluir "' + skins[i].name + '"? Isso não pode ser desfeito.')) return;
+    skins.splice(i, 1);
+    let next = activeIdx;
+    if (i < activeIdx) next = activeIdx - 1;
+    else if (i === activeIdx) next = Math.min(i, skins.length - 1);
+    selectSkin(next);
+    renderSkinList();
+    recomposite();
+  }
+
+  function renderSkinList() {
+    skinList.textContent = '';
+
+    skins.forEach((s, i) => {
+      const item = document.createElement('div');
+      item.className = 'skin-item';
+      item.dataset.hidden = String(!s.visible);
+
+      const sel = document.createElement('button');
+      sel.type = 'button';
+      sel.className = 'skin-select';
+      sel.title = s.name;
+      sel.setAttribute('aria-label', 'Selecionar ' + s.name);
+      sel.setAttribute('aria-pressed', String(i === activeIdx));
+
+      const box = document.createElement('div');
+      box.className = 'thumb';
+      const c = document.createElement('canvas');
+      c.width = c.height = TEX;
+      box.appendChild(c);
+
+      const cap = document.createElement('span');
+      cap.className = 'skin-name';
+      cap.textContent = s.name;
+
+      sel.append(box, cap);
+      sel.addEventListener('click', () => selectSkin(i));
+      sel.addEventListener('dblclick', () => { selectSkin(i); skinActions.rename(); });
+
+      const vis = document.createElement('button');
+      vis.type = 'button';
+      vis.className = 'skin-vis';
+      vis.setAttribute('role', 'checkbox');
+      vis.setAttribute('aria-checked', String(s.visible));
+      vis.setAttribute('aria-label', 'Mostrar ' + s.name);
+      vis.innerHTML = CHECK_SVG;
+      vis.addEventListener('click', () => {
+        s.visible = !s.visible;
+        vis.setAttribute('aria-checked', String(s.visible));
+        item.dataset.hidden = String(!s.visible);
+        recomposite();
+      });
+
+      item.append(sel, vis);
+
+      // Lixeira no canto superior direito (só aparece se houver mais de uma skin)
+      if (skins.length > 1) {
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.className = 'skin-del';
+        del.title = 'Excluir ' + s.name;
+        del.setAttribute('aria-label', 'Excluir ' + s.name);
+        del.innerHTML = TRASH_SVG;
+        del.addEventListener('click', e => { e.stopPropagation(); removeSkin(i); });
+        item.appendChild(del);
+      }
+      skinList.appendChild(item);
+
+      s.thumb = c;
+      drawThumb(s);
+    });
+
+    updateMenuState();
+  }
+
+  function updateMenuState() {
+    const set = (action, off) => {
+      const b = skinMenu.querySelector('[data-action="' + action + '"]');
+      if (b) b.disabled = off;
+    };
+    const full = skins.length >= MAX_SKINS;
+    const last = activeIdx >= skins.length - 1;
+    set('new', full);
+    set('duplicate', full);
+    set('importPng', full);
+    set('up', activeIdx === 0);
+    set('down', last);
+    set('merge', last);
+    set('remove', skins.length <= 1);
+  }
+
+  // Nova skin entra logo acima da ativa e já fica selecionada
+  function insertSkin(s) {
+    skins.splice(activeIdx, 0, s);
+    selectSkin(activeIdx);
+    renderSkinList();
+    recomposite();
+  }
+
+  const skinActions = {
+    new() {
+      if (skins.length >= MAX_SKINS) return;
+      insertSkin(createSkin());
+    },
+    duplicate() {
+      if (skins.length >= MAX_SKINS) return;
+      const src = activeSkin();
+      const s = createSkin(src.name.slice(0, 16) + ' (cópia)');
+      s.ctx.drawImage(src.canvas, 0, 0);
+      insertSkin(s);
+    },
+    importPng() {
+      fileInput.click();
+    },
+    rename() {
+      const s = activeSkin();
+      const n = prompt('Nome da skin:', s.name);
+      if (n && n.trim()) {
+        s.name = n.trim().slice(0, 24);
+        renderSkinList();
+      }
+    },
+    up() {
+      if (activeIdx === 0) return;
+      [skins[activeIdx - 1], skins[activeIdx]] = [skins[activeIdx], skins[activeIdx - 1]];
+      selectSkin(activeIdx - 1);
+      renderSkinList();
+      recomposite();
+    },
+    down() {
+      if (activeIdx >= skins.length - 1) return;
+      [skins[activeIdx + 1], skins[activeIdx]] = [skins[activeIdx], skins[activeIdx + 1]];
+      selectSkin(activeIdx + 1);
+      renderSkinList();
+      recomposite();
+    },
+    merge() {
+      if (activeIdx >= skins.length - 1) return;
+      const top = activeSkin(), below = skins[activeIdx + 1];
+      if (!confirm('Mesclar "' + top.name + '" com "' + below.name + '"? Isso não pode ser desfeito.')) return;
+      below.ctx.drawImage(top.canvas, 0, 0);
+      skins.splice(activeIdx, 1);
+      selectSkin(activeIdx);
+      renderSkinList();
+      recomposite();
+    },
+    remove() {
+      removeSkin(activeIdx);
+    }
+  };
+
+  function openMenu(open) {
+    skinMenu.hidden = !open;
+    skinMenuBtn.setAttribute('aria-expanded', String(open));
+    if (open) {
+      updateMenuState();
+      const first = skinMenu.querySelector('button:not(:disabled)');
+      if (first) first.focus();
+    }
+  }
+
+  skinMenuBtn.addEventListener('click', e => {
+    e.stopPropagation();
+    openMenu(skinMenu.hidden);
+  });
+
+  skinMenu.addEventListener('click', e => {
+    const b = e.target.closest('button[data-action]');
+    if (!b || b.disabled) return;
+    openMenu(false);
+    skinActions[b.dataset.action]();
+  });
+
+  document.addEventListener('click', e => {
+    if (!skinMenu.hidden && !skinMenu.contains(e.target)) openMenu(false);
+  });
+
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && !skinMenu.hidden) {
+      openMenu(false);
+      skinMenuBtn.focus();
+    }
+  });
+
+  /* ============================================================
+     Salvamento automático (localStorage)
+     ============================================================ */
+  const STORE_KEY = 'editor-skins-3d.v1';
+  let saveTimer = null;
+  let restored = false;
+
+  function scheduleSave() {
+    if (!restored) return;
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(saveNow, 500);
+  }
+
+  function saveNow() {
+    try {
+      localStorage.setItem(STORE_KEY, JSON.stringify({
+        slim: isSlim,
+        active: activeIdx,
+        skins: skins.map(s => ({ name: s.name, visible: s.visible, data: s.canvas.toDataURL('image/png') }))
+      }));
+    } catch (err) { /* armazenamento indisponível ou cheio: segue sem salvar */ }
+  }
+
+  function loadSaved() {
+    return new Promise(resolve => {
+      let data = null;
+      try { data = JSON.parse(localStorage.getItem(STORE_KEY)); } catch (err) { /* ignora */ }
+      if (!data || !Array.isArray(data.skins) || !data.skins.length) return resolve(null);
+
+      const list = data.skins.slice(0, MAX_SKINS)
+        .filter(d => d && typeof d.data === 'string' && d.data.startsWith('data:image/png'));
+      if (!list.length) return resolve(null);
+
+      Promise.all(list.map(d => new Promise(r => {
+        const img = new Image();
+        img.onload = () => r(img);
+        img.onerror = () => r(null);
+        img.src = d.data;
+      }))).then(imgs => {
+        const built = [];
+        list.forEach((d, i) => {
+          if (!imgs[i]) return;
+          const s = createSkin(String(d.name || '').slice(0, 24) || undefined);
+          s.visible = d.visible !== false;
+          s.ctx.drawImage(imgs[i], 0, 0);
+          built.push(s);
+        });
+        if (!built.length) return resolve(null);
+        resolve({ skins: built, slim: !!data.slim, active: data.active | 0 });
+      });
+    });
+  }
+
+  /* ============================================================
+     Importar: arquivo, arrastar e soltar, colar
+     ============================================================ */
+  // Skins antigas (64x32) não têm braço/perna esquerdos: espelha os da direita
+  function convertLegacy(target, img) {
+    const c = target;
+    c.imageSmoothingEnabled = false;
+    c.drawImage(img, 0, 0);
+    const flip = (x, y, w, h, dx, dy) => {
+      c.save();
+      c.translate(dx + w, dy);
+      c.scale(-1, 1);
+      c.drawImage(c.canvas, x, y, w, h, 0, 0, w, h);
+      c.restore();
+    };
+    const limb = (sx, sy, dx, dy) => {
+      flip(sx + 4,  sy,     4, 4,  dx + 4,  dy);
+      flip(sx + 8,  sy,     4, 4,  dx + 8,  dy);
+      flip(sx + 4,  sy + 4, 4, 12, dx + 4,  dy + 4);
+      flip(sx + 12, sy + 4, 4, 12, dx + 12, dy + 4);
+      flip(sx,      sy + 4, 4, 12, dx + 8,  dy + 4);
+      flip(sx + 8,  sy + 4, 4, 12, dx,      dy + 4);
+    };
+    limb(0, 16, 16, 48);    // perna
+    limb(40, 16, 32, 48);   // braço
+  }
+
+  function loadImage(file) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('read')); };
+      img.src = url;
+    });
+  }
+
+  async function importFiles(fileList) {
+    const all = Array.from(fileList);
+    const jsonFiles = all.filter(f => /\.json$/i.test(f.name));
+    jsonFiles.forEach(importBackup);
+    const files = all.filter(f => f.type.startsWith('image/') || /\.png$/i.test(f.name));
+    if (!files.length) { if (!jsonFiles.length) flash('Solte um arquivo de imagem PNG.'); return; }
+
+    let added = 0, wrongSize = 0, unreadable = 0, full = false;
+
+    for (const file of files) {
+      if (skins.length >= MAX_SKINS) { full = true; break; }
+      let img;
+      try { img = await loadImage(file); } catch (err) { unreadable++; continue; }
+
+      const legacy = img.width === TEX && img.height === TEX / 2;
+      if (!legacy && (img.width !== TEX || img.height !== TEX)) { wrongSize++; continue; }
+
+      const name = (file.name || '').replace(/\.[a-z0-9]+$/i, '').slice(0, 24) || undefined;
+      const s = createSkin(name);
+      if (legacy) convertLegacy(s.ctx, img); else s.ctx.drawImage(img, 0, 0);
+      insertSkin(s);
+      added++;
+    }
+
+    const parts = [];
+    if (added) parts.push(added === 1 ? 'Skin importada como nova skin.' : added + ' skins importadas.');
+    if (wrongSize) parts.push(wrongSize + ' com tamanho inválido (use 64 × 64 ou 64 × 32 px).');
+    if (unreadable) parts.push(unreadable + ' não pôde ser lida.');
+    if (full) parts.push('Limite de ' + MAX_SKINS + ' skins atingido.');
+    flash(parts.join(' '));
+  }
+
+  const dropOverlay = document.getElementById('dropOverlay');
+  let dragDepth = 0;
+  const hasFiles = e => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
+
+  window.addEventListener('dragenter', e => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    dragDepth++;
+    dropOverlay.classList.add('on');
+  });
+  window.addEventListener('dragover', e => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();               // sem isso o navegador não aceita o drop
+    e.dataTransfer.dropEffect = 'copy';
+  });
+  window.addEventListener('dragleave', e => {
+    if (!hasFiles(e)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (!dragDepth) dropOverlay.classList.remove('on');
+  });
+  window.addEventListener('drop', e => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();               // evita o navegador abrir a imagem
+    dragDepth = 0;
+    dropOverlay.classList.remove('on');
+    importFiles(e.dataTransfer.files);
+  });
+
+  document.addEventListener('paste', e => {
+    if (e.target.matches && e.target.matches('input[type="text"], input[type="search"]')) return;
+    const files = e.clipboardData && e.clipboardData.files;
+    if (files && files.length) { e.preventDefault(); importFiles(files); }
+  });
+
+  /* ============================================================
+     Skins salvas (galeria com favoritas)
+     ============================================================ */
+  const LIB_KEY = 'editor-skins-3d.library.v1';
+  const MAX_LIB = 100;
+  let library = [];
+  let onlyFavs = false;
+
+  const libGrid = document.getElementById('libGrid');
+  const libEmpty = document.getElementById('libEmpty');
+  const libFavFilter = document.getElementById('libFavFilter');
+  const libFileInput = document.getElementById('libFileInput');
+
+  const validEntry = e => e && typeof e.id === 'string' && typeof e.name === 'string' &&
+    typeof e.data === 'string' && e.data.startsWith('data:image/png');
+
+  try {
+    const d = JSON.parse(localStorage.getItem(LIB_KEY));
+    if (Array.isArray(d)) library = d.filter(validEntry).slice(0, MAX_LIB);
+  } catch (err) { /* sem biblioteca salva */ }
+
+  function persistLibrary() {
+    try {
+      localStorage.setItem(LIB_KEY, JSON.stringify(library));
+      return true;
+    } catch (err) {
+      flash('Não foi possível guardar: o armazenamento do navegador está cheio ou bloqueado.');
+      return false;
+    }
+  }
+
+  const ICON = {
+    star: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9L12 16.9l-5.2 2.8 1-5.9L3.5 9.7l5.9-.8L12 3.5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>',
+    edit: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>',
+    down: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0l-4-4m4 4l4-4M5 20h14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    del: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 7V4h4v3m-8 0l1 13h8l1-13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+  };
+
+  // Desenha o boneco de frente (16x32) a partir da textura 64x64
+  function drawFigure(canvas, src) {
+    const c = canvas.getContext('2d');
+    c.clearRect(0, 0, 16, 32);
+    c.imageSmoothingEnabled = false;
+    const parts = [
+      [8, 8, 8, 8, 4, 0],    [40, 8, 8, 8, 4, 0],      // cabeça + chapéu
+      [20, 20, 8, 12, 4, 8], [20, 36, 8, 12, 4, 8],    // corpo + jaqueta
+      [44, 20, 4, 12, 0, 8], [44, 36, 4, 12, 0, 8],    // braço direito
+      [36, 52, 4, 12, 12, 8],[52, 52, 4, 12, 12, 8],   // braço esquerdo
+      [4, 20, 4, 12, 4, 20], [4, 36, 4, 12, 4, 20],    // perna direita
+      [20, 52, 4, 12, 8, 20],[4, 52, 4, 12, 8, 20]     // perna esquerda
+    ];
+    parts.forEach(([sx, sy, w, h, dx, dy]) => c.drawImage(src, sx, sy, w, h, dx, dy, w, h));
+  }
+
+  function downloadDataUrl(url, filename) {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+
+  const slug = t => (t || 'skin').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'skin';
+
+  function renderLibrary() {
+    libGrid.textContent = '';
+    const list = library
+      .filter(e => !onlyFavs || e.fav)
+      .sort((a, b) => (b.fav - a.fav) || (b.ts - a.ts));
+
+    libEmpty.hidden = list.length > 0;
+    libEmpty.textContent = library.length
+      ? 'Nenhuma favorita ainda. Toque na estrela de uma skin para favoritar.'
+      : 'Nenhuma skin salva ainda. Clique em "Salvar a skin atual" para guardar o resultado final.';
+
+    list.forEach(entry => {
+      const card = document.createElement('div');
+      card.className = 'lib-card';
+      card.dataset.fav = String(!!entry.fav);
+
+      const open = document.createElement('button');
+      open.type = 'button';
+      open.className = 'lib-thumb';
+      open.title = 'Abrir "' + entry.name + '" como nova camada';
+      open.setAttribute('aria-label', 'Abrir ' + entry.name);
+      const cv = document.createElement('canvas');
+      cv.width = 16; cv.height = 32;
+      open.appendChild(cv);
+
+      const img = new Image();
+      img.onload = () => drawFigure(cv, img);
+      img.src = entry.data;
+
+      open.addEventListener('click', () => {
+        if (skins.length >= MAX_SKINS) { flash('Limite de ' + MAX_SKINS + ' skins atingido.'); return; }
+        const sk = createSkin(entry.name);
+        sk.ctx.drawImage(img, 0, 0);
+        insertSkin(sk);
+        flash('"' + entry.name + '" aberta como nova camada.');
+      });
+
+      const name = document.createElement('div');
+      name.className = 'lib-name';
+      name.textContent = entry.name;
+      name.title = entry.name;
+
+      const tools = document.createElement('div');
+      tools.className = 'lib-tools';
+      const mk = (cls, label, svg, fn) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'lib-ico ' + cls;
+        b.title = label;
+        b.setAttribute('aria-label', label + ': ' + entry.name);
+        b.innerHTML = svg;
+        b.addEventListener('click', fn);
+        return b;
+      };
+
+      const fav = mk('fav', 'Favoritar', ICON.star, () => {
+        entry.fav = !entry.fav;
+        if (persistLibrary()) renderLibrary(); else entry.fav = !entry.fav;
+      });
+      fav.setAttribute('aria-pressed', String(!!entry.fav));
+
+      tools.append(
+        fav,
+        mk('', 'Renomear', ICON.edit, () => {
+          const n = prompt('Nome da skin:', entry.name);
+          if (n && n.trim()) { entry.name = n.trim().slice(0, 24); persistLibrary(); renderLibrary(); }
+        }),
+        mk('', 'Baixar PNG', ICON.down, () => downloadDataUrl(entry.data, slug(entry.name) + '.png')),
+        mk('', 'Excluir', ICON.del, () => {
+          if (!confirm('Excluir "' + entry.name + '" das skins salvas? Isso não pode ser desfeito.')) return;
+          library = library.filter(x => x !== entry);
+          persistLibrary();
+          renderLibrary();
+        })
+      );
+
+      card.append(open, name, tools);
+      libGrid.appendChild(card);
+    });
+  }
+
+  document.getElementById('libSaveBtn').addEventListener('click', () => {
+    if (library.length >= MAX_LIB) { flash('Limite de ' + MAX_LIB + ' skins salvas atingido.'); return; }
+    const n = prompt('Nome da skin salva:', activeSkin().name);
+    if (n === null) return;
+    const entry = {
+      id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+      name: n.trim().slice(0, 24) || 'Skin sem nome',
+      fav: false,
+      ts: Date.now(),
+      data: skinCanvas.toDataURL('image/png')
+    };
+    library.unshift(entry);
+    if (persistLibrary()) { renderLibrary(); flash('Skin salva em "Skins salvas".'); }
+    else library.shift();
+  });
+
+  libFavFilter.addEventListener('click', () => {
+    onlyFavs = !onlyFavs;
+    libFavFilter.setAttribute('aria-pressed', String(onlyFavs));
+    renderLibrary();
+  });
+
+  // Backup: leva as skins salvas para outro navegador ou aparelho
+  document.getElementById('libExportBtn').addEventListener('click', () => {
+    if (!library.length) { flash('Não há skins salvas para exportar.'); return; }
+    const blob = new Blob([JSON.stringify({ app: 'editor-skins-3d', version: 1, skins: library })], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    downloadDataUrl(url, 'skins-salvas.json');
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+
+  function importBackup(file) {
+    file.text().then(txt => {
+      const d = JSON.parse(txt);
+      const incoming = (Array.isArray(d) ? d : d.skins);
+      if (!Array.isArray(incoming)) throw new Error('formato');
+      const have = new Set(library.map(e => e.id));
+      let added = 0;
+      incoming.filter(validEntry).forEach(e => {
+        if (have.has(e.id) || library.length >= MAX_LIB) return;
+        library.push({ id: e.id, name: e.name.slice(0, 24), fav: !!e.fav, ts: +e.ts || Date.now(), data: e.data });
+        added++;
+      });
+      if (added && persistLibrary()) renderLibrary();
+      flash(added ? added + ' skins restauradas do backup.' : 'Nenhuma skin nova no backup.');
+    }).catch(() => flash('Esse arquivo não é um backup válido.'));
+  }
+
+  document.getElementById('libImportBtn').addEventListener('click', () => libFileInput.click());
+  libFileInput.addEventListener('change', () => {
+    const f = libFileInput.files[0];
+    libFileInput.value = '';
+    if (f) importBackup(f);
+  });
+
+  /* ============================================================
+     Galeria do site: lê os PNGs da pasta "skin" do repositório (API do GitHub)
+     ============================================================ */
+  const GALLERY_DIR = 'skin';
+  const GALLERY_MAX = 80;
+  const GALLERY_CACHE = 'editor-skins-3d.gallery.v1';
+  const galGrid = document.getElementById('galGrid');
+  const galMsg = document.getElementById('galMsg');
+  const galSearch = document.getElementById('galSearch');
+  let galleryItems = [];
+
+  // No GitHub Pages descobre dono e repositório pelo endereço; fora dele usa o repositório padrão
+  function repoInfo() {
+    const host = location.hostname;
+    if (host.endsWith('.github.io')) {
+      const repo = location.pathname.split('/')[1];
+      if (repo) return { owner: host.split('.')[0], repo };
+    }
+    return { owner: 'Talvezpudim', repo: 'Editor-de-Skin-Minecraft' };
+  }
+
+  const prettyName = file => file.replace(/\.[a-z0-9]+$/i, '').replace(/[-_]+/g, ' ').trim() || 'Skin';
+
+  function buildGallery(files) {
+    galleryItems = files.map(f => {
+      const g = { file: f.name, title: prettyName(f.name), cv: document.createElement('canvas'), ok: false, bad: false };
+      g.cv.width = 16; g.cv.height = 32;
+      g.img = new Image();
+      g.img.crossOrigin = 'anonymous';
+      g.img.onload = () => {
+        const w = g.img.width, h = g.img.height;
+        if (w === TEX && (h === TEX || h === TEX / 2)) {
+          g.ok = true;
+          // 64x32 (modelo antigo): converte numa tela temporária só para a miniatura
+          if (h === TEX / 2) {
+            const t = document.createElement('canvas');
+            t.width = t.height = TEX;
+            convertLegacy(t.getContext('2d'), g.img);
+            drawFigure(g.cv, t);
+          } else {
+            drawFigure(g.cv, g.img);
+          }
+        } else {
+          g.bad = true;
+          renderGallery();
+        }
+      };
+      g.img.onerror = () => { g.bad = true; renderGallery(); };
+      g.img.src = f.url;
+      return g;
+    });
+    renderGallery();
+  }
+
+  function galleryToSkin(g) {
+    if (!g.ok) { flash('Essa skin ainda está carregando.'); return null; }
+    const sk = createSkin(g.title.slice(0, 24));
+    if (g.img.height === TEX / 2) convertLegacy(sk.ctx, g.img); else sk.ctx.drawImage(g.img, 0, 0);
+    return sk;
+  }
+
+  function renderGallery() {
+    galGrid.textContent = '';
+    const q = galSearch.value.trim().toLowerCase();
+    const list = galleryItems.filter(g => !g.bad && (!q || g.title.toLowerCase().includes(q)));
+
+    if (!galleryItems.length) return;             // a mensagem de estado já está na tela
+    galMsg.hidden = list.length > 0;
+    if (!list.length) galMsg.textContent = q ? 'Nenhuma skin com esse nome.' : 'Nenhuma skin válida na pasta (use PNG de 64 × 64 ou 64 × 32).';
+
+    list.forEach(g => {
+      const card = document.createElement('div');
+      card.className = 'lib-card';
+
+      const open = document.createElement('button');
+      open.type = 'button';
+      open.className = 'lib-thumb';
+      open.title = 'Abrir "' + g.title + '" como nova camada';
+      open.setAttribute('aria-label', 'Abrir ' + g.title);
+      open.appendChild(g.cv);
+      open.addEventListener('click', () => {
+        if (skins.length >= MAX_SKINS) { flash('Limite de ' + MAX_SKINS + ' skins atingido.'); return; }
+        const sk = galleryToSkin(g);
+        if (sk) { insertSkin(sk); flash('"' + g.title + '" aberta como nova camada.'); }
+      });
+
+      const name = document.createElement('div');
+      name.className = 'lib-name';
+      name.textContent = g.title;
+      name.title = g.file;
+
+      const tools = document.createElement('div');
+      tools.className = 'lib-tools';
+      const mk = (label, svg, fn) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'lib-ico';
+        b.title = label;
+        b.setAttribute('aria-label', label + ': ' + g.title);
+        b.innerHTML = svg;
+        b.addEventListener('click', fn);
+        return b;
+      };
+
+      const BOOKMARK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10v16l-5-3.5L7 20V4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>';
+
+      tools.append(
+        mk('Guardar nas minhas skins', BOOKMARK, () => {
+          const id = 'site:' + g.file;
+          if (library.some(e => e.id === id)) { flash('"' + g.title + '" já está nas suas skins salvas.'); return; }
+          if (library.length >= MAX_LIB) { flash('Limite de ' + MAX_LIB + ' skins salvas atingido.'); return; }
+          const sk = galleryToSkin(g);
+          if (!sk) return;
+          library.unshift({ id, name: g.title.slice(0, 24), fav: false, ts: Date.now(), data: sk.canvas.toDataURL('image/png') });
+          if (persistLibrary()) { renderLibrary(); flash('"' + g.title + '" guardada nas suas skins salvas.'); }
+          else library.shift();
+        }),
+        mk('Baixar PNG', ICON.down, () => {
+          const sk = galleryToSkin(g);
+          if (sk) downloadDataUrl(sk.canvas.toDataURL('image/png'), slug(g.title) + '.png');
+        })
+      );
+
+      card.append(open, name, tools);
+      galGrid.appendChild(card);
+    });
+  }
+
+  async function loadGallery(force) {
+    const { owner, repo } = repoInfo();
+    galGrid.textContent = '';
+    galMsg.hidden = false;
+    galMsg.textContent = 'Carregando a galeria…';
+    galleryItems = [];
+
+    try {
+      let files = null;
+
+      // guarda a lista por 10 minutos: a API do GitHub limita consultas sem login
+      if (!force) {
+        try {
+          const c = JSON.parse(sessionStorage.getItem(GALLERY_CACHE));
+          if (c && c.repo === owner + '/' + repo && Date.now() - c.t < 600000) files = c.files;
+        } catch (err) { /* sem cache */ }
+      }
+
+      if (!files) {
+        const res = await fetch('https://api.github.com/repos/' + owner + '/' + repo + '/contents/' + GALLERY_DIR);
+        if (res.status === 404) { galMsg.textContent = 'A pasta "' + GALLERY_DIR + '" não foi encontrada no repositório.'; return; }
+        if (res.status === 403) { galMsg.textContent = 'O GitHub limitou as consultas por agora. Tente de novo em alguns minutos.'; return; }
+        if (!res.ok) throw new Error('http ' + res.status);
+        const data = await res.json();
+        files = data
+          .filter(f => f.type === 'file' && /\.png$/i.test(f.name) && f.download_url)
+          .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { numeric: true }))
+          .slice(0, GALLERY_MAX)
+          .map(f => ({ name: f.name, url: f.download_url }));
+        try { sessionStorage.setItem(GALLERY_CACHE, JSON.stringify({ t: Date.now(), repo: owner + '/' + repo, files })); } catch (err) { /* ignora */ }
+      }
+
+      if (!files.length) {
+        galMsg.textContent = 'Nenhuma skin na pasta "' + GALLERY_DIR + '" ainda. Envie PNGs de 64 × 64 para ela no GitHub.';
+        return;
+      }
+      galMsg.hidden = true;
+      buildGallery(files);
+    } catch (err) {
+      galMsg.textContent = 'Não foi possível carregar a galeria. Verifique sua conexão.';
+    }
+  }
+
+  galSearch.addEventListener('input', renderGallery);
+  document.getElementById('galReload').addEventListener('click', () => loadGallery(true));
+
+  /* ============================================================
+     Raycast: do ponto do mouse até o pixel exato da textura
+     ============================================================ */
+  const raycaster = new THREE.Raycaster();
+  const ndc = new THREE.Vector2();
+  const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+
+  // Acha o pixel sob o mouse considerando as duas camadas ao mesmo tempo.
+  // Vale o que está visível: a camada de cima que tem cor naquele ponto. Se as duas
+  // estiverem vazias ali, vale a base (quando ligada). Camada desligada nunca é tocada.
+  function hitTest(cx, cy) {
+    const r = dom.getBoundingClientRect();
+    ndc.set(((cx - r.left) / r.width) * 2 - 1, -((cy - r.top) / r.height) * 2 + 1);
+    raycaster.setFromCamera(ndc, camera);
+    const targets = [...layers.outer, ...layers.base].filter(m => m.visible);
+    if (!targets.length) return null;
+    const hits = raycaster.intersectObjects(targets, false).filter(h => h.uv);
+    if (!hits.length) return null;
+
+    const toPixel = h => {
+      const face = h.object.userData.faces[Math.floor(h.faceIndex / 2)];
+      const [rx, ry, rw, rh] = face.rect;
+      // clamp mantém o pixel dentro da região da face (evita "vazar" para a vizinha)
+      const px = clamp(Math.floor(h.uv.x * TEX), rx, rx + rw - 1);
+      const py = clamp(Math.floor((1 - h.uv.y) * TEX), ry, ry + rh - 1);
+      return { px, py, mesh: h.object, face, layer: h.object.userData.layer };
+    };
+
+    for (const h of hits) {
+      const t = toPixel(h);
+      if (compCtx.getImageData(t.px, t.py, 1, 1).data[3] > 0) return t;
+    }
+    const baseHit = hits.find(h => h.object.userData.layer === 'base');
+    return toPixel(baseHit || hits[0]);
+  }
+
+  /* ---------- Contorno do pixel ---------- */
+  const tmpA = new THREE.Vector3(), tmpB = new THREE.Vector3();
+
+  function pixelCorner(face, tx, ty) {
+    const [rx, ry, rw, rh] = face.rect;
+    const a = (tx - rx) / rw, b = (ty - ry) / rh;
+    tmpA.subVectors(face.tr, face.tl);
+    tmpB.subVectors(face.bl, face.tl);
+    return new THREE.Vector3()
+      .copy(face.tl)
+      .addScaledVector(tmpA, a)
+      .addScaledVector(tmpB, b)
+      .addScaledVector(face.n, 0.04);
+  }
+
+  function showCursor(hit) {
+    const { px, py, mesh, face } = hit;
+    const b = (tool === 'paint' || tool === 'erase') ? brushRect(hit) : { x0: px, y0: py, x1: px, y1: py };
+    const corners = [
+      pixelCorner(face, b.x0, b.y0),
+      pixelCorner(face, b.x1 + 1, b.y0),
+      pixelCorner(face, b.x1 + 1, b.y1 + 1),
+      pixelCorner(face, b.x0, b.y1 + 1)
+    ];
+    const attr = cursorGeo.getAttribute('position');
+    corners.forEach((c, i) => {
+      mesh.localToWorld(c);
+      attr.setXYZ(i, c.x, c.y, c.z);
+    });
+    attr.needsUpdate = true;
+
+    // contorno escuro sobre cores claras, claro sobre cores escuras
+    const d = compCtx.getImageData(px, py, 1, 1).data;
+    const lum = d[3] === 0 ? 0 : 0.299 * d[0] + 0.587 * d[1] + 0.114 * d[2];
+    cursorMat.color.set(lum > 140 ? 0x000000 : 0xffffff);
+
+    cursor.visible = true;
+    coordsEl.textContent = `${mesh.userData.label} (${hit.layer === 'outer' ? 'externa' : 'base'}) · x ${px}, y ${py}`;
+    invalidate();
+  }
+
+  function hideCursor() {
+    if (cursor.visible) { cursor.visible = false; invalidate(); }
+  }
+
+  /* ============================================================
+     Pintura
+     ============================================================ */
+  // Área do pincel, sempre dentro da face onde o mouse está
+  function brushRect(hit) {
+    const [rx, ry, rw, rh] = hit.face.rect;
+    const off = Math.floor((brushSize - 1) / 2);
+    const x0 = clamp(hit.px - off, rx, rx + rw - 1);
+    const y0 = clamp(hit.py - off, ry, ry + rh - 1);
+    const x1 = clamp(hit.px - off + brushSize - 1, rx, rx + rw - 1);
+    const y1 = clamp(hit.py - off + brushSize - 1, ry, ry + rh - 1);
+    return { x0, y0, x1, y1 };
+  }
+
+  function applyPixel(hit) {
+    // guarda o desfazer só quando algum pixel é de fato alterado
+    if (!strokePushed) { pushUndo(); strokePushed = true; }
+    const { x0, y0, x1, y1 } = brushRect(hit);
+    const w = x1 - x0 + 1, h = y1 - y0 + 1;
+    if (tool === 'erase') {
+      ctx.clearRect(x0, y0, w, h);
+    } else {
+      ctx.fillStyle = color;
+      ctx.fillRect(x0, y0, w, h);
+    }
+  }
+
+  // Percorre o trajeto do mouse em pequenos passos para não deixar falhas
+  function strokeTo(x, y) {
+    const dx = x - lastX, dy = y - lastY;
+    const steps = Math.max(1, Math.ceil(Math.hypot(dx, dy) / 2));
+    let last = null;
+    for (let i = 1; i <= steps; i++) {
+      const hit = hitTest(lastX + (dx * i) / steps, lastY + (dy * i) / steps);
+      if (hit) { applyPixel(hit); last = hit; }
+    }
+    lastX = x; lastY = y;
+    refreshTexture();
+    if (last) showCursor(last);
+  }
+
+  function pushUndo() {
+    const s = activeSkin();
+    s.undo.push(s.ctx.getImageData(0, 0, TEX, TEX));
+    if (s.undo.length > MAX_UNDO) s.undo.shift();
+    s.redo.length = 0;
+  }
+
+  function undo() {
+    const s = activeSkin();
+    const snap = s.undo.pop();
+    if (!snap) { flash('Nada para desfazer.'); return; }
+    s.redo.push(s.ctx.getImageData(0, 0, TEX, TEX));
+    s.ctx.putImageData(snap, 0, 0);
+    refreshTexture();
+  }
+
+  function redo() {
+    const s = activeSkin();
+    const snap = s.redo.pop();
+    if (!snap) { flash('Nada para refazer.'); return; }
+    s.undo.push(s.ctx.getImageData(0, 0, TEX, TEX));
+    s.ctx.putImageData(snap, 0, 0);
+    refreshTexture();
+  }
+
+  function pickColorAt(x, y) {
+    const hit = hitTest(x, y);
+    if (!hit) return;
+    const [r, g, b, a] = compCtx.getImageData(hit.px, hit.py, 1, 1).data;
+    if (a === 0) { flash('Esse pixel é transparente.'); return; }
+    setColor('#' + [r, g, b].map(v => v.toString(16).padStart(2, '0')).join(''));
+    setTool('paint');
+  }
+
+  /* ---------- Eventos do mouse/toque ---------- */
+  dom.addEventListener('contextmenu', e => e.preventDefault());
+
+  dom.addEventListener('pointerdown', e => {
+    const wantsOrbit = e.button === 2 || e.button === 1 || tool === 'orbit' || spaceDown;
+    if (!wantsOrbit && e.button !== 0) return;
+
+    dom.setPointerCapture(e.pointerId);
+    lastX = e.clientX; lastY = e.clientY;
+
+    if (wantsOrbit) {
+      mode = 'orbit';
+      hideCursor();
+      dom.style.cursor = 'grabbing';
+      return;
+    }
+
+    if (tool === 'pick') { pickColorAt(e.clientX, e.clientY); return; }
+
+    if (!activeSkin().visible) {
+      flash('Essa skin está oculta. Marque o visto dela para pintar.');
+      return;
+    }
+    if (![...layers.base, ...layers.outer].some(m => m.visible)) {
+      flash('Tudo está oculto. Ligue uma camada ou parte do corpo para pintar.');
+      return;
+    }
+    strokePushed = false;
+    mode = 'paint';
+    const hit = hitTest(e.clientX, e.clientY);
+    if (hit) { applyPixel(hit); refreshTexture(); showCursor(hit); }
+  });
+
+  dom.addEventListener('pointermove', e => {
+    if (mode === 'orbit') {
+      orbit.theta -= (e.clientX - lastX) * 0.008;
+      orbit.phi = clamp(orbit.phi - (e.clientY - lastY) * 0.008, 0.08, Math.PI - 0.08);
+      lastX = e.clientX; lastY = e.clientY;
+      updateCamera();
+      return;
+    }
+    if (mode === 'paint') { strokeTo(e.clientX, e.clientY); return; }
+
+    if (tool === 'orbit' || spaceDown) { hideCursor(); return; }
+    const hit = hitTest(e.clientX, e.clientY);
+    if (hit) showCursor(hit);
+    else { hideCursor(); coordsEl.textContent = 'Passe o mouse sobre o boneco'; }
+  });
+
+  function endPointer(e) {
+    mode = null;
+    if (dom.hasPointerCapture(e.pointerId)) dom.releasePointerCapture(e.pointerId);
+    updateCursorStyle();
+  }
+  dom.addEventListener('pointerup', endPointer);
+  dom.addEventListener('pointercancel', endPointer);
+  dom.addEventListener('pointerleave', () => {
+    if (mode) return;
+    hideCursor();
+    coordsEl.textContent = 'Passe o mouse sobre o boneco';
+  });
+
+  dom.addEventListener('wheel', e => {
+    e.preventDefault();
+    zoom(Math.exp(e.deltaY * 0.0012));
+  }, { passive: false });
+
+  /* ---------- Botões de câmera ---------- */
+  document.getElementById('zoomIn').addEventListener('click', () => zoom(0.85));
+  document.getElementById('zoomOut').addEventListener('click', () => zoom(1.18));
+  document.getElementById('resetCam').addEventListener('click', () => {
+    Object.assign(orbit, DEFAULT_ORBIT);
+    updateCamera();
+  });
+
+  /* ---------- Ações da skin ---------- */
+  document.getElementById('undoBtn').addEventListener('click', undo);
+  document.getElementById('redoBtn').addEventListener('click', redo);
+
+  const sizeButtons = document.querySelectorAll('.bsize');
+  function setBrushSize(n) {
+    brushSize = clamp(n, 1, 3);
+    sizeButtons.forEach(b => b.setAttribute('aria-pressed', String(+b.dataset.size === brushSize)));
+    hideCursor();
+  }
+  sizeButtons.forEach(b => b.addEventListener('click', () => setBrushSize(+b.dataset.size)));
+
+  function clearLayer(layer, doneMsg) {
+    pushUndo();
+    PARTS.forEach(p => {
+      const [u, v] = p[layer];
+      ctx.clearRect(u, v, 2 * (p.d + p.w), p.d + p.h);
+    });
+    refreshTexture();
+    flash(doneMsg);
+  }
+  document.getElementById('clearOuterBtn').addEventListener('click', () => clearLayer('outer', 'Camada externa limpa. Dá para desfazer.'));
+  document.getElementById('clearBaseBtn').addEventListener('click', () => clearLayer('base', 'Camada base limpa. Dá para desfazer.'));
+
+  document.getElementById('steveBtn').addEventListener('click', () => {
+    pushUndo();
+    drawSteve();
+    refreshTexture();
+  });
+
+  document.getElementById('importBtn').addEventListener('click', () => fileInput.click());
+
+  fileInput.addEventListener('change', () => {
+    const files = Array.from(fileInput.files);
+    fileInput.value = '';
+    if (files.length) importFiles(files);
+  });
+
+  // Baixa a textura em 64x64 reais, com transparência
+  document.getElementById('downloadBtn').addEventListener('click', () => {
+    skinCanvas.toBlob(blob => {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'skin.png';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }, 'image/png');
+  });
+
+  /* ---------- Atalhos ---------- */
+  document.addEventListener('keydown', e => {
+    if (e.target.matches && e.target.matches('input[type="text"], input[type="search"]')) return;
+    const k = e.key.toLowerCase();
+
+    if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
+    if ((e.ctrlKey || e.metaKey) && k === 'y') { e.preventDefault(); redo(); return; }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+    if (e.code === 'Space' && e.target === document.body) {
+      e.preventDefault();
+      if (!spaceDown) { spaceDown = true; hideCursor(); updateCursorStyle(); }
+      return;
+    }
+    if (k === 'b') setTool('paint');
+    else if (k === 'e') setTool('erase');
+    else if (k === 'i') setTool('pick');
+    else if (k === 'r') setTool('orbit');
+    else if (k === 'o') setLayerVisible('outer', !layerVisible.outer);
+    else if (k === '[') setBrushSize(brushSize - 1);
+    else if (k === ']') setBrushSize(brushSize + 1);
+  });
+
+  document.addEventListener('keyup', e => {
+    if (e.code === 'Space') { spaceDown = false; updateCursorStyle(); }
+  });
+
+  /* ============================================================
+     Inicialização
+     ============================================================ */
+  skins.push(createSkin('Steve'));
+  selectSkin(0);
+  drawSteve();
+  renderSkinList();
+  recomposite();
+  applyShading();
+  buildBodyMap();
+  applyVisibility();
+  updateCamera();
+  updateCursorStyle();
+
+  renderLibrary();
+  loadGallery(false);
+
+  loadSaved().then(saved => {
+    if (saved) {
+      skins.length = 0;
+      skins.push(...saved.skins);
+      selectSkin(clamp(saved.active, 0, skins.length - 1));
+      renderSkinList();
+      recomposite();
+      if (saved.slim) setModel(true);
+      flash('Seu trabalho anterior foi restaurado.');
+    }
+    restored = true;
+  });
+
+  new ResizeObserver(resize).observe(stage);
+  resize();
+
+  (function loop() {
+    requestAnimationFrame(loop);
+    if (!dirty) return;
+    dirty = false;
+    renderer.render(scene, camera);
+  })();
+})();
