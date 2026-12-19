@@ -6,16 +6,16 @@ Editor de skins de Minecraft em 3D, em HTML, CSS e JavaScript puros (sem build).
 
 ```
 index.html        estrutura da página
-css/style.css     visual
-js/script.js      comportamento (3D, pintura, skins, galeria)
+style.css         visual
+script.js         comportamento (3D, pintura, skins, galeria)
 skin/             PNGs que aparecem na "Galeria do site"
 ```
 
-Envie todos para o repositório, mantendo as pastas.
+Envie todos para a raiz do repositório.
 
 ## Publicar no GitHub Pages
 
-1. Envie `index.html`, a pasta `css`, a pasta `js` e este `README.md` para a raiz do repositório.
+1. Envie `index.html`, `style.css`, `script.js` e este `README.md` para a raiz do repositório.
 2. Vá em **Settings → Pages**, escolha **Deploy from a branch**, branch `main` e pasta `/ (root)`.
 3. Em alguns minutos o site fica em `https://SEU-USUARIO.github.io/NOME-DO-REPOSITORIO/`.
 

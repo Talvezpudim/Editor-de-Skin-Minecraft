@@ -1412,20 +1412,28 @@
     refreshTexture();
   }
 
-  function pickColorAt(x, y) {
+  // keepTool: o botão do meio pega a cor sem trocar a ferramenta que você está usando
+  function pickColorAt(x, y, keepTool) {
     const hit = hitTest(x, y);
     if (!hit) return;
     const [r, g, b, a] = compCtx.getImageData(hit.px, hit.py, 1, 1).data;
     if (a === 0) { flash('Esse pixel é transparente.'); return; }
     setColor('#' + [r, g, b].map(v => v.toString(16).padStart(2, '0')).join(''));
-    setTool('paint');
+    if (!keepTool) setTool('paint');
   }
 
   /* ---------- Eventos do mouse/toque ---------- */
   dom.addEventListener('contextmenu', e => e.preventDefault());
+  // evita o "autoscroll" do navegador ao apertar o botão do meio
+  dom.addEventListener('mousedown', e => { if (e.button === 1) e.preventDefault(); });
 
   dom.addEventListener('pointerdown', e => {
-    const wantsOrbit = e.button === 2 || e.button === 1 || tool === 'orbit' || spaceDown;
+    // botão do meio (roda): conta-gotas, em qualquer ferramenta
+    if (e.button === 1) {
+      pickColorAt(e.clientX, e.clientY, true);
+      return;
+    }
+    const wantsOrbit = e.button === 2 || tool === 'orbit' || spaceDown;
     if (!wantsOrbit && e.button !== 0) return;
 
     dom.setPointerCapture(e.pointerId);
