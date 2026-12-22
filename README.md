@@ -13,6 +13,15 @@ skin/             PNGs que aparecem na "Galeria do site"
 
 Envie todos para a raiz do repositório.
 
+## Recursos
+
+- Pintura 3D e textura 2D (64 × 64) lado a lado, com pincel, borracha, balde, conta-gotas e tamanho do pincel
+- Duas camadas no boneco (base e externa), várias skins empilhadas, desfazer e refazer
+- Cores recentes e paleta salva (ficam no navegador)
+- Poses e animações (andando, correndo, acenando, braços abertos, sentado)
+- Salvar imagem do boneco em PNG, com fundo transparente ou escuro
+- Galeria do site (pasta `skin/`), skins salvas com favoritos e backup em `.json`
+
 ## Publicar no GitHub Pages
 
 1. Envie `index.html`, `style.css`, `script.js` e este `README.md` para a raiz do repositório.

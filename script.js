@@ -103,6 +103,13 @@
   let dirty = true;
   function invalidate() { dirty = true; }
 
+  // Textura 2D: precisa redesenhar quando a skin, a visibilidade ou o modelo mudam
+  let dirty2D = true;
+  let maskDirty = true;
+  let hoverRect = null;          // pixel(s) sob o mouse, em coordenadas da textura
+  let faceMap = null;            // para cada pixel da textura, a face do boneco dona dele
+  function invalidate2D() { dirty2D = true; }
+
   function updateCamera() {
     const sp = Math.sin(orbit.phi);
     camera.position.set(
@@ -211,24 +218,46 @@
   const meshesByPart = [];      // meshesByPart[i] = { base, outer }
   const model = new THREE.Group();
 
+  // Braços e pernas ficam dentro de um "pivô" na articulação, para poder mexer (poses).
+  // O pivô do braço fica 2 px abaixo do topo (o ombro); o da perna, no topo (o quadril).
+  const pivots = [];
+
+  function placePart(i) {
+    const p = PARTS[i];
+    const pivot = pivots[i];
+    ['base', 'outer'].forEach(layer => {
+      const mesh = meshesByPart[i][layer];
+      if (!pivot) mesh.position.set(p.pos[0], p.pos[1], p.pos[2]);
+      else mesh.position.set(0, -p.h / 2 + (p.arm ? 2 : 0), 0);
+    });
+    if (pivot) pivot.position.set(p.pos[0], p.pos[1] + p.h / 2 - (p.arm ? 2 : 0), p.pos[2]);
+  }
+
   PARTS.forEach((part, i) => {
     meshesByPart[i] = {};
+    let parent = model;
+    if (i >= 2) {
+      parent = new THREE.Group();
+      model.add(parent);
+      pivots[i] = parent;
+    }
     ['base', 'outer'].forEach(layer => {
       const [u, v] = part[layer];
       const grow = layer === 'outer' ? part.grow : 0;
       const { geo, faces } = buildBox(part, u, v, grow);
       const mesh = new THREE.Mesh(geo, materials[layer]);
-      mesh.position.set(part.pos[0], part.pos[1], part.pos[2]);
       mesh.renderOrder = layer === 'outer' ? 1 : 0;
       mesh.userData = { faces, label: part.label, layer };
-      model.add(mesh);
+      parent.add(mesh);
       layers[layer].push(mesh);
       meshesByPart[i][layer] = mesh;
     });
+    placePart(i);
   });
   scene.add(model);
 
   // Marca no chão para dar noção de profundidade
+  let groundMesh = null;
   (function addGround() {
     const c = document.createElement('canvas');
     c.width = c.height = 128;
@@ -245,6 +274,7 @@
     ground.rotation.x = -Math.PI / 2;
     ground.position.y = -0.05;
     scene.add(ground);
+    groundMesh = ground;
   })();
 
   // Contorno do pixel sob o mouse
@@ -301,7 +331,7 @@
     b.className = 'swatch';
     b.style.background = c;
     b.setAttribute('aria-label', 'Usar cor ' + c);
-    b.addEventListener('click', () => { setColor(c); setTool('paint'); });
+    b.addEventListener('click', () => useColor(c));
     swatchBox.appendChild(b);
   });
 
@@ -356,6 +386,8 @@
       pair.base.visible = partVisible[i] && layerVisible.base;
       pair.outer.visible = partVisible[i] && layerVisible.outer;
     });
+    maskDirty = true;
+    invalidate2D();
     invalidate();
     schedulePreview();
   }
@@ -471,11 +503,14 @@
         mesh.geometry.dispose();
         mesh.geometry = geo;
         mesh.userData.faces = faces;
-        mesh.position.set(p.pos[0], p.pos[1], p.pos[2]);
       });
+      placePart(i);
     });
 
     scene.updateMatrixWorld(true);
+    faceMap = null;
+    maskDirty = true;
+    invalidate2D();
     buildBodyMap();
     hideCursor();
     invalidate();
@@ -528,6 +563,7 @@
     }
     texture.needsUpdate = true;
     invalidate();
+    invalidate2D();
     schedulePreview();
     scheduleSave();
   }
@@ -1337,6 +1373,8 @@
     const lum = d[3] === 0 ? 0 : 0.299 * d[0] + 0.587 * d[1] + 0.114 * d[2];
     cursorMat.color.set(lum > 140 ? 0x000000 : 0xffffff);
 
+    hoverRect = b;
+    invalidate2D();
     cursor.visible = true;
     coordsEl.textContent = `${mesh.userData.label} (${hit.layer === 'outer' ? 'externa' : 'base'}) · x ${px}, y ${py}`;
     invalidate();
@@ -1344,6 +1382,7 @@
 
   function hideCursor() {
     if (cursor.visible) { cursor.visible = false; invalidate(); }
+    if (hoverRect) { hoverRect = null; invalidate2D(); }
   }
 
   /* ============================================================
@@ -1362,7 +1401,11 @@
 
   function applyPixel(hit) {
     // guarda o desfazer só quando algum pixel é de fato alterado
-    if (!strokePushed) { pushUndo(); strokePushed = true; }
+    if (!strokePushed) {
+      pushUndo();
+      strokePushed = true;
+      if (tool === 'paint') addRecent(color);
+    }
     const { x0, y0, x1, y1 } = brushRect(hit);
     const w = x1 - x0 + 1, h = y1 - y0 + 1;
     if (tool === 'erase') {
@@ -1413,13 +1456,49 @@
   }
 
   // keepTool: o botão do meio pega a cor sem trocar a ferramenta que você está usando
-  function pickColorAt(x, y, keepTool) {
-    const hit = hitTest(x, y);
-    if (!hit) return;
-    const [r, g, b, a] = compCtx.getImageData(hit.px, hit.py, 1, 1).data;
+  function pickPixel(px, py, keepTool) {
+    const [r, g, b, a] = compCtx.getImageData(px, py, 1, 1).data;
     if (a === 0) { flash('Esse pixel é transparente.'); return; }
     setColor('#' + [r, g, b].map(v => v.toString(16).padStart(2, '0')).join(''));
     if (!keepTool) setTool('paint');
+  }
+
+  function pickColorAt(x, y, keepTool) {
+    const hit = hitTest(x, y);
+    if (hit) pickPixel(hit.px, hit.py, keepTool);
+  }
+
+  // Balde: preenche a área contínua de mesma cor, dentro da face onde você clicou
+  function floodFill(hit) {
+    const [rx, ry, rw, rh] = hit.face.rect;
+    const data = compCtx.getImageData(rx, ry, rw, rh).data;
+    const t = ((hit.py - ry) * rw + (hit.px - rx)) * 4;
+    const tr = data[t], tg = data[t + 1], tb = data[t + 2], ta = data[t + 3];
+    const fr = parseInt(color.slice(1, 3), 16);
+    const fg = parseInt(color.slice(3, 5), 16);
+    const fb = parseInt(color.slice(5, 7), 16);
+    if (ta === 255 && tr === fr && tg === fg && tb === fb) { flash('Essa área já está dessa cor.'); return; }
+
+    const same = i => data[i + 3] === ta && (ta === 0 || (data[i] === tr && data[i + 1] === tg && data[i + 2] === tb));
+    const seen = new Uint8Array(rw * rh);
+    const stack = [[hit.px, hit.py]];
+    const pts = [];
+    while (stack.length) {
+      const [x, y] = stack.pop();
+      if (x < rx || y < ry || x >= rx + rw || y >= ry + rh) continue;
+      const k = (y - ry) * rw + (x - rx);
+      if (seen[k]) continue;
+      seen[k] = 1;
+      if (!same(k * 4)) continue;
+      pts.push(x, y);
+      stack.push([x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]);
+    }
+
+    pushUndo();
+    ctx.fillStyle = color;
+    for (let i = 0; i < pts.length; i += 2) ctx.fillRect(pts[i], pts[i + 1], 1, 1);
+    refreshTexture();
+    addRecent(color);
   }
 
   /* ---------- Eventos do mouse/toque ---------- */
@@ -1454,6 +1533,11 @@
     }
     if (![...layers.base, ...layers.outer].some(m => m.visible)) {
       flash('Tudo está oculto. Ligue uma camada ou parte do corpo para pintar.');
+      return;
+    }
+    if (tool === 'fill') {
+      const fillHit = hitTest(e.clientX, e.clientY);
+      if (fillHit) floodFill(fillHit);
       return;
     }
     strokePushed = false;
@@ -1572,7 +1656,10 @@
     }
     if (k === 'b') setTool('paint');
     else if (k === 'e') setTool('erase');
+    else if (k === 'g') setTool('fill');
     else if (k === 'i') setTool('pick');
+    else if (k === 't') toggleTex();
+    else if (k === 'p') togglePause();
     else if (k === 'r') setTool('orbit');
     else if (k === 'o') setLayerVisible('outer', !layerVisible.outer);
     else if (k === '[') setBrushSize(brushSize - 1);
@@ -1582,6 +1669,491 @@
   document.addEventListener('keyup', e => {
     if (e.code === 'Space') { spaceDown = false; updateCursorStyle(); }
   });
+
+  /* ============================================================
+     Cores recentes e paleta salva
+     ============================================================ */
+  const COLORS_KEY = 'editor-skins-3d.colors.v1';
+  const MAX_RECENT = 12;
+  const MAX_SAVED = 32;
+  const isHex = c => typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c);
+  let recentColors = [];
+  let savedColors = [];
+
+  try {
+    const d = JSON.parse(localStorage.getItem(COLORS_KEY));
+    if (d) {
+      recentColors = (d.recent || []).filter(isHex).map(c => c.toLowerCase()).slice(0, MAX_RECENT);
+      savedColors = (d.saved || []).filter(isHex).map(c => c.toLowerCase()).slice(0, MAX_SAVED);
+    }
+  } catch (err) { /* sem cores guardadas */ }
+
+  function persistColors() {
+    try { localStorage.setItem(COLORS_KEY, JSON.stringify({ recent: recentColors, saved: savedColors })); }
+    catch (err) { /* sem armazenamento: segue sem guardar */ }
+  }
+
+  const recentBox = document.getElementById('recentSwatches');
+  const savedBox = document.getElementById('savedSwatches');
+  const recentEmpty = document.getElementById('recentEmpty');
+  const savedEmpty = document.getElementById('savedEmpty');
+
+  // Escolher uma cor: borracha, conta-gotas e girar voltam para o pincel; o balde continua
+  function useColor(c) {
+    setColor(c);
+    if (tool === 'erase' || tool === 'pick' || tool === 'orbit') setTool('paint');
+  }
+
+  function makeSwatch(c) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'swatch';
+    b.style.background = c;
+    b.title = c;
+    b.setAttribute('aria-label', 'Usar cor ' + c);
+    b.addEventListener('click', () => useColor(c));
+    return b;
+  }
+
+  function renderColors() {
+    recentBox.textContent = '';
+    recentColors.forEach(c => recentBox.appendChild(makeSwatch(c)));
+    recentEmpty.hidden = recentColors.length > 0;
+
+    savedBox.textContent = '';
+    savedColors.forEach(c => {
+      const wrap = document.createElement('div');
+      wrap.className = 'swatch-wrap';
+      const x = document.createElement('button');
+      x.type = 'button';
+      x.className = 'swatch-x';
+      x.textContent = '×';
+      x.title = 'Remover da paleta';
+      x.setAttribute('aria-label', 'Remover ' + c + ' da paleta');
+      x.addEventListener('click', () => {
+        savedColors = savedColors.filter(v => v !== c);
+        persistColors();
+        renderColors();
+      });
+      wrap.append(makeSwatch(c), x);
+      savedBox.appendChild(wrap);
+    });
+    savedEmpty.hidden = savedColors.length > 0;
+  }
+
+  function addRecent(c) {
+    c = c.toLowerCase();
+    if (recentColors[0] === c) return;
+    recentColors = [c, ...recentColors.filter(v => v !== c)].slice(0, MAX_RECENT);
+    persistColors();
+    renderColors();
+  }
+
+  document.getElementById('palAdd').addEventListener('click', () => {
+    if (savedColors.includes(color)) { flash('Essa cor já está na sua paleta.'); return; }
+    if (savedColors.length >= MAX_SAVED) { flash('Paleta cheia (' + MAX_SAVED + ' cores). Remova alguma.'); return; }
+    savedColors.push(color);
+    persistColors();
+    renderColors();
+    flash('Cor salva na paleta.');
+  });
+
+  // Pega as cores mais usadas da skin e coloca na paleta
+  document.getElementById('palFromSkin').addEventListener('click', () => {
+    const d = compCtx.getImageData(0, 0, TEX, TEX).data;
+    const counts = new Map();
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i + 3] < 128) continue;
+      const hex = '#' + [d[i], d[i + 1], d[i + 2]].map(v => v.toString(16).padStart(2, '0')).join('');
+      counts.set(hex, (counts.get(hex) || 0) + 1);
+    }
+    const room = MAX_SAVED - savedColors.length;
+    const top = [...counts.entries()].sort((a, b) => b[1] - a[1]).map(e => e[0])
+      .filter(c => !savedColors.includes(c)).slice(0, Math.min(12, room));
+    if (!top.length) { flash(room ? 'Não há cores novas na skin.' : 'Paleta cheia. Remova alguma cor.'); return; }
+    savedColors.push(...top);
+    persistColors();
+    renderColors();
+    flash(top.length + (top.length === 1 ? ' cor adicionada' : ' cores adicionadas') + ' da skin.');
+  });
+
+  renderColors();
+
+  /* ============================================================
+     Textura 2D: a skin inteira (64x64) para pintar direto
+     ============================================================ */
+  const workspace = document.getElementById('workspace');
+  const texPanel = document.getElementById('texPanel');
+  const texToggle = document.getElementById('texToggle');
+  const texGrid = document.getElementById('texGrid');
+  const texCanvas = document.getElementById('texCanvas');
+  const tctx = texCanvas.getContext('2d');
+  const TEX_RES = 512;
+  const TS = TEX_RES / TEX;           // tamanho de cada pixel da skin na tela 2D
+  texCanvas.width = texCanvas.height = TEX_RES;
+
+  const UI_KEY = 'editor-skins-3d.ui.v1';
+  let ui = {};
+  try { ui = JSON.parse(localStorage.getItem(UI_KEY)) || {}; } catch (err) { ui = {}; }
+  function saveUI() {
+    try { localStorage.setItem(UI_KEY, JSON.stringify(ui)); } catch (err) { /* ignora */ }
+  }
+
+  const makeCanvas = () => {
+    const c = document.createElement('canvas');
+    c.width = c.height = TEX_RES;
+    return c;
+  };
+
+  // Fundo xadrez (transparência) e grade: desenhados uma vez só
+  const checkerCv = makeCanvas();
+  (function () {
+    const c = checkerCv.getContext('2d');
+    const q = TS / 2;
+    for (let y = 0; y < TEX_RES / q; y++) {
+      for (let x = 0; x < TEX_RES / q; x++) {
+        c.fillStyle = (x + y) % 2 ? '#2a2e3b' : '#232734';
+        c.fillRect(x * q, y * q, q, q);
+      }
+    }
+  })();
+
+  const gridCv = makeCanvas();
+  (function () {
+    const c = gridCv.getContext('2d');
+    for (let i = 0; i <= TEX; i++) {
+      c.fillStyle = i % 8 === 0 ? 'rgba(255,255,255,0.24)' : 'rgba(255,255,255,0.07)';
+      c.fillRect(Math.min(i * TS, TEX_RES - 1), 0, 1, TEX_RES);
+      c.fillRect(0, Math.min(i * TS, TEX_RES - 1), TEX_RES, 1);
+    }
+  })();
+
+  const maskCv = makeCanvas();
+  const mctx = maskCv.getContext('2d');
+
+  function getFaceMap() {
+    if (faceMap) return faceMap;
+    faceMap = new Array(TEX * TEX).fill(null);
+    ['base', 'outer'].forEach(layer => layers[layer].forEach(mesh => {
+      mesh.userData.faces.forEach(face => {
+        const [rx, ry, rw, rh] = face.rect;
+        for (let y = ry; y < ry + rh; y++) {
+          for (let x = rx; x < rx + rw; x++) faceMap[y * TEX + x] = { mesh, face };
+        }
+      });
+    }));
+    return faceMap;
+  }
+
+  // Escurece o que não recebe tinta: fora do boneco ou parte/camada oculta
+  function buildMask() {
+    const map = getFaceMap();
+    mctx.clearRect(0, 0, TEX_RES, TEX_RES);
+    mctx.fillStyle = 'rgba(8, 10, 15, 0.68)';
+    for (let y = 0; y < TEX; y++) {
+      for (let x = 0; x < TEX; x++) {
+        const f = map[y * TEX + x];
+        if (!f || !f.mesh.visible) mctx.fillRect(x * TS, y * TS, TS, TS);
+      }
+    }
+    maskDirty = false;
+  }
+
+  function draw2D() {
+    dirty2D = false;
+    if (texPanel.hidden) return;
+    if (maskDirty) buildMask();
+    tctx.imageSmoothingEnabled = false;
+    tctx.clearRect(0, 0, TEX_RES, TEX_RES);
+    tctx.drawImage(checkerCv, 0, 0);
+    tctx.drawImage(skinCanvas, 0, 0, TEX_RES, TEX_RES);
+    tctx.drawImage(maskCv, 0, 0);
+    if (texGrid.checked) tctx.drawImage(gridCv, 0, 0);
+    if (hoverRect) {
+      const { x0, y0, x1, y1 } = hoverRect;
+      const x = x0 * TS, y = y0 * TS, w = (x1 - x0 + 1) * TS, h = (y1 - y0 + 1) * TS;
+      tctx.lineWidth = 3;
+      tctx.strokeStyle = '#000';
+      tctx.strokeRect(x, y, w, h);
+      tctx.lineWidth = 1.5;
+      tctx.strokeStyle = '#fff';
+      tctx.strokeRect(x, y, w, h);
+    }
+  }
+
+  function setTexVisible(on) {
+    workspace.classList.toggle('has-tex', on);
+    texPanel.hidden = !on;
+    texToggle.setAttribute('aria-pressed', String(on));
+    ui.tex = on;
+    saveUI();
+    invalidate2D();
+  }
+  function toggleTex() { setTexVisible(texPanel.hidden); }
+  texToggle.addEventListener('click', toggleTex);
+  texGrid.checked = ui.grid !== false;
+  texGrid.addEventListener('change', () => { ui.grid = texGrid.checked; saveUI(); invalidate2D(); });
+
+  function texPixel(e) {
+    const r = texCanvas.getBoundingClientRect();
+    return {
+      x: clamp(Math.floor(((e.clientX - r.left) / r.width) * TEX), 0, TEX - 1),
+      y: clamp(Math.floor(((e.clientY - r.top) / r.height) * TEX), 0, TEX - 1)
+    };
+  }
+
+  function hit2D(px, py) {
+    const f = getFaceMap()[py * TEX + px];
+    return f ? { px, py, mesh: f.mesh, face: f.face, layer: f.mesh.userData.layer } : null;
+  }
+
+  let tex2dMode = null;
+  let tlx = 0, tly = 0;
+
+  texCanvas.addEventListener('contextmenu', e => e.preventDefault());
+  texCanvas.addEventListener('mousedown', e => { if (e.button === 1) e.preventDefault(); });
+
+  texCanvas.addEventListener('pointerdown', e => {
+    const { x, y } = texPixel(e);
+    if (e.button === 1) { pickPixel(x, y, true); return; }
+    if (e.button !== 0) return;
+    if (tool === 'pick') { pickPixel(x, y, false); return; }
+    if (tool === 'orbit') { flash('Girar vale só para o boneco. Escolha o pincel para pintar aqui.'); return; }
+
+    if (!activeSkin().visible) { flash('Essa skin está oculta. Marque o visto dela para pintar.'); return; }
+    const hit = hit2D(x, y);
+    if (!hit) { flash('Essa área da textura não é usada pelo boneco.'); return; }
+    if (!hit.mesh.visible) { flash('Essa parte ou camada está oculta. Ligue-a para pintar.'); return; }
+
+    if (tool === 'fill') { floodFill(hit); showCursor(hit); return; }
+
+    texCanvas.setPointerCapture(e.pointerId);
+    strokePushed = false;
+    tex2dMode = 'paint';
+    tlx = x; tly = y;
+    applyPixel(hit);
+    refreshTexture();
+    showCursor(hit);
+  });
+
+  texCanvas.addEventListener('pointermove', e => {
+    const { x, y } = texPixel(e);
+
+    if (tex2dMode === 'paint') {
+      // percorre o trajeto pixel a pixel para não deixar falhas
+      const dx = x - tlx, dy = y - tly;
+      const steps = Math.max(Math.abs(dx), Math.abs(dy), 1);
+      let last = null;
+      for (let i = 1; i <= steps; i++) {
+        const hit = hit2D(Math.round(tlx + (dx * i) / steps), Math.round(tly + (dy * i) / steps));
+        if (hit && hit.mesh.visible) { applyPixel(hit); last = hit; }
+      }
+      tlx = x; tly = y;
+      refreshTexture();
+      if (last) showCursor(last);
+      return;
+    }
+
+    const hit = hit2D(x, y);
+    if (hit && hit.mesh.visible) { showCursor(hit); return; }
+    hideCursor();
+    hoverRect = { x0: x, y0: y, x1: x, y1: y };
+    invalidate2D();
+    coordsEl.textContent = `Textura · x ${x}, y ${y}` + (hit ? ' (oculto)' : ' (fora do boneco)');
+  });
+
+  function endTexPointer(e) {
+    tex2dMode = null;
+    if (texCanvas.hasPointerCapture(e.pointerId)) texCanvas.releasePointerCapture(e.pointerId);
+  }
+  texCanvas.addEventListener('pointerup', endTexPointer);
+  texCanvas.addEventListener('pointercancel', endTexPointer);
+  texCanvas.addEventListener('pointerleave', () => {
+    if (tex2dMode) return;
+    hideCursor();
+    coordsEl.textContent = 'Passe o mouse sobre o boneco';
+  });
+
+  setTexVisible(ui.tex === undefined ? window.innerWidth >= 1300 : !!ui.tex);
+
+  /* ============================================================
+     Poses e animações
+     ============================================================ */
+  const POSES = {
+    idle:  { label: 'Parado' },
+    walk:  { label: 'Andando',  anim: true, speed: 5.2, amp: 0.62, bounce: 0.35 },
+    run:   { label: 'Correndo', anim: true, speed: 9.5, amp: 1.0,  bounce: 0.8, lean: 0.22 },
+    wave:  { label: 'Acenando', anim: true },
+    tpose: { label: 'Braços abertos' },
+    sit:   { label: 'Sentado' }
+  };
+
+  // Ângulos de cada membro: [giro para frente/trás, giro para os lados]
+  function poseAt(name, t) {
+    const a = { armR: [0, 0], armL: [0, 0], legR: [0, 0], legL: [0, 0], y: 0, lean: 0 };
+    const P = POSES[name];
+    if (name === 'walk' || name === 'run') {
+      const s = Math.sin(t * P.speed);
+      a.legR[0] = s * P.amp;
+      a.legL[0] = -s * P.amp;
+      a.armR[0] = -s * P.amp * 0.9;
+      a.armL[0] = s * P.amp * 0.9;
+      a.y = Math.abs(Math.cos(t * P.speed)) * P.bounce;
+      a.lean = P.lean || 0;
+    } else if (name === 'wave') {
+      a.armR[1] = -(2.35 + Math.sin(t * 7) * 0.35);
+      a.armL[0] = Math.sin(t * 2) * 0.05;
+      a.armL[1] = 0.08;
+    } else if (name === 'tpose') {
+      a.armR[1] = -Math.PI / 2;
+      a.armL[1] = Math.PI / 2;
+      a.legR[1] = -0.12;
+      a.legL[1] = 0.12;
+    } else if (name === 'sit') {
+      a.legR = [-Math.PI / 2, -0.06];
+      a.legL = [-Math.PI / 2, 0.06];
+      a.armR[0] = -0.9;
+      a.armL[0] = -0.9;
+      a.y = -10;
+    }
+    return a;
+  }
+
+  function applyPose(name, t) {
+    const a = poseAt(name, t);
+    pivots[2].rotation.set(a.armR[0], 0, a.armR[1]);
+    pivots[3].rotation.set(a.armL[0], 0, a.armL[1]);
+    pivots[4].rotation.set(a.legR[0], 0, a.legR[1]);
+    pivots[5].rotation.set(a.legL[0], 0, a.legL[1]);
+    model.position.y = a.y;
+    model.rotation.x = a.lean;
+    model.updateMatrixWorld(true);
+    invalidate();
+  }
+
+  let pose = 'idle';
+  let posePaused = false;
+  let poseTime = 0;
+  let lastTick = performance.now();
+
+  const poseGrid = document.getElementById('poseGrid');
+  const posePauseBtn = document.getElementById('posePause');
+  const poseButtons = {};
+
+  Object.entries(POSES).forEach(([key, p]) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'btn seg';
+    b.textContent = p.label;
+    b.setAttribute('aria-pressed', String(key === pose));
+    b.addEventListener('click', () => setPose(key));
+    poseGrid.appendChild(b);
+    poseButtons[key] = b;
+  });
+
+  function updatePauseButton() {
+    posePauseBtn.disabled = !POSES[pose].anim;
+    posePauseBtn.textContent = posePaused ? 'Continuar animação' : 'Pausar animação';
+  }
+
+  function setPose(name) {
+    pose = name;
+    posePaused = false;
+    poseTime = 0;
+    Object.entries(poseButtons).forEach(([k, b]) => b.setAttribute('aria-pressed', String(k === name)));
+    updatePauseButton();
+    hideCursor();
+    applyPose(name, 0);
+  }
+
+  function togglePause() {
+    if (!POSES[pose].anim) { flash('Essa pose não tem animação.'); return; }
+    posePaused = !posePaused;
+    updatePauseButton();
+    flash(posePaused ? 'Animação pausada.' : 'Animação retomada.');
+  }
+  posePauseBtn.addEventListener('click', togglePause);
+
+  // Chamada a cada quadro. Durante uma pincelada o boneco fica parado para dar para pintar.
+  function tickPose(now) {
+    const dt = clamp((now - lastTick) / 1000, 0, 0.05);
+    lastTick = now;
+    if (!POSES[pose].anim || posePaused || mode === 'paint' || tex2dMode === 'paint') return;
+    poseTime += dt;
+    applyPose(pose, poseTime);
+  }
+
+  updatePauseButton();
+  applyPose('idle', 0);
+
+  /* ============================================================
+     Salvar imagem do boneco (render 3D em PNG)
+     ============================================================ */
+  const capCam = new THREE.PerspectiveCamera(35, 1, 0.1, 500);
+
+  function saveBodyImage() {
+    const SIZE = 1024;
+    const transparent = document.getElementById('shotTransparent').checked;
+
+    // enquadra o boneco inteiro, no mesmo ângulo em que você está vendo
+    scene.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(model);
+    const center = box.getCenter(new THREE.Vector3());
+    const corners = [];
+    for (const x of [box.min.x, box.max.x]) {
+      for (const y of [box.min.y, box.max.y]) {
+        for (const z of [box.min.z, box.max.z]) corners.push(new THREE.Vector3(x, y, z));
+      }
+    }
+    const dir = new THREE.Vector3(
+      Math.sin(orbit.phi) * Math.sin(orbit.theta),
+      Math.cos(orbit.phi),
+      Math.sin(orbit.phi) * Math.cos(orbit.theta)
+    );
+    capCam.aspect = 1;
+    capCam.updateProjectionMatrix();
+    let dist = 90;
+    for (let i = 0; i < 4; i++) {
+      capCam.position.copy(center).addScaledVector(dir, dist);
+      capCam.lookAt(center);
+      capCam.updateMatrixWorld(true);
+      let m = 0;
+      corners.forEach(c => {
+        const p = c.clone().project(capCam);
+        m = Math.max(m, Math.abs(p.x), Math.abs(p.y));
+      });
+      dist = clamp(dist * (m / 0.88), 30, 400);
+    }
+    capCam.position.copy(center).addScaledVector(dir, dist);
+    capCam.lookAt(center);
+    capCam.updateMatrixWorld(true);
+
+    // renderiza em tamanho fixo e devolve o visualizador ao normal
+    const prevSize = new THREE.Vector2();
+    renderer.getSize(prevSize);
+    const prevRatio = renderer.getPixelRatio();
+    const cursorWas = cursor.visible;
+    const groundWas = groundMesh ? groundMesh.visible : false;
+    cursor.visible = false;
+    if (groundMesh) groundMesh.visible = false;
+    renderer.setPixelRatio(1);
+    renderer.setSize(SIZE, SIZE, false);
+    renderer.setClearColor(0x1a1d26, transparent ? 0 : 1);
+    renderer.render(scene, capCam);
+    let url = null;
+    try { url = dom.toDataURL('image/png'); } catch (err) { /* sem permissão */ }
+    renderer.setClearColor(0x000000, 0);
+    renderer.setPixelRatio(prevRatio);
+    renderer.setSize(prevSize.x, prevSize.y, false);
+    cursor.visible = cursorWas;
+    if (groundMesh) groundMesh.visible = groundWas;
+    invalidate();
+
+    if (!url) { flash('Não foi possível gerar a imagem.'); return; }
+    downloadDataUrl(url, slug(activeSkin().name) + '-boneco.png');
+    flash('Imagem do boneco salva.');
+  }
+  document.getElementById('shotBtn').addEventListener('click', saveBodyImage);
 
   /* ============================================================
      Inicialização
@@ -1616,10 +2188,12 @@
   new ResizeObserver(resize).observe(stage);
   resize();
 
-  (function loop() {
+  (function loop(now) {
     requestAnimationFrame(loop);
+    tickPose(now);
+    if (dirty2D) draw2D();
     if (!dirty) return;
     dirty = false;
     renderer.render(scene, camera);
-  })();
+  })(performance.now());
 })();

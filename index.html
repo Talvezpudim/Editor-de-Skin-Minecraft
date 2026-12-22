@@ -27,8 +27,10 @@
 
 <main class="layout">
   <section class="stage-wrap" aria-label="Visualizador 3D">
+    <div class="workspace" id="workspace">
     <div class="stage" id="stage">
       <div class="view-tools">
+        <button class="icon-btn" id="texToggle" aria-pressed="false" title="Mostrar a textura 64 × 64 para pintar direto (T)">Textura 2D</button>
         <button class="icon-btn" id="zoomOut" aria-label="Afastar">−</button>
         <button class="icon-btn" id="zoomIn" aria-label="Aproximar">+</button>
         <button class="icon-btn" id="resetCam">Centralizar</button>
@@ -55,6 +57,15 @@
         Não foi possível iniciar o visualizador 3D. Verifique sua conexão (a biblioteca Three.js é carregada de um CDN) e se o seu navegador tem suporte a WebGL.
       </p>
     </div>
+    <div class="tex-panel" id="texPanel" hidden>
+      <div class="tex-head">
+        <h2>Textura 2D</h2>
+        <label class="toggle"><input type="checkbox" id="texGrid" checked> Grade</label>
+      </div>
+      <canvas id="texCanvas" aria-label="Textura da skin, 64 por 64 pixels"></canvas>
+      <p class="hint">Pinte direto no arquivo 64 × 64. As áreas escuras não pertencem ao boneco ou estão ocultas, então não recebem tinta. Passe o mouse aqui e o pixel aparece no boneco.</p>
+    </div>
+    </div>
     <div class="statusbar">
       <span id="coords">Passe o mouse sobre o boneco</span>
       <span id="note"></span>
@@ -69,7 +80,26 @@
         <input type="color" id="colorPicker" class="color-picker" value="#4f9dff" aria-label="Escolher cor">
         <input type="text" id="hexInput" class="hex" value="#4f9dff" maxlength="7" spellcheck="false" aria-label="Código hexadecimal da cor">
       </div>
-      <div class="swatches" id="swatches" role="group" aria-label="Cores rápidas"></div>
+      <div class="color-group">
+        <div class="color-head"><span>Recentes</span></div>
+        <div class="swatches" id="recentSwatches" role="group" aria-label="Cores recentes"></div>
+        <p class="empty-note" id="recentEmpty">As cores que você usar aparecem aqui.</p>
+      </div>
+      <div class="color-group">
+        <div class="color-head">
+          <span>Minha paleta</span>
+          <span class="mini-group">
+            <button class="mini-btn" id="palAdd" type="button">+ Salvar cor</button>
+            <button class="mini-btn" id="palFromSkin" type="button" title="Adiciona as cores mais usadas da skin">Da skin</button>
+          </span>
+        </div>
+        <div class="swatches" id="savedSwatches" role="group" aria-label="Minha paleta"></div>
+        <p class="empty-note" id="savedEmpty">Clique em "+ Salvar cor" para guardar a cor atual.</p>
+      </div>
+      <div class="color-group">
+        <div class="color-head"><span>Cores rápidas</span></div>
+        <div class="swatches" id="swatches" role="group" aria-label="Cores rápidas"></div>
+      </div>
     </div>
 
     <div class="panel">
@@ -77,6 +107,7 @@
       <div class="tools">
         <button class="btn tool" data-tool="paint" aria-pressed="true">Pincel</button>
         <button class="btn tool" data-tool="erase" aria-pressed="false">Borracha</button>
+        <button class="btn tool" data-tool="fill" aria-pressed="false">Balde</button>
         <button class="btn tool" data-tool="pick" aria-pressed="false">Conta-gotas</button>
         <button class="btn tool" data-tool="orbit" aria-pressed="false">Girar</button>
       </div>
@@ -87,8 +118,8 @@
         <button class="btn bsize" data-size="3" aria-pressed="false">3 px</button>
       </div>
       <p class="hint">
-        Clique e arraste no boneco para pintar. Gire com o botão direito do mouse ou segurando <kbd>Espaço</kbd>. Clicar com o botão do meio (a roda) pega a cor, e girar a roda dá zoom.
-        Atalhos: <kbd>B</kbd> <kbd>E</kbd> <kbd>I</kbd> <kbd>R</kbd>, <kbd>[</kbd> <kbd>]</kbd> para o tamanho, <kbd>Ctrl</kbd>+<kbd>Z</kbd> desfaz e <kbd>Ctrl</kbd>+<kbd>Y</kbd> refaz. <kbd>O</kbd> liga e desliga a camada externa.
+        Clique e arraste no boneco para pintar. O balde (<kbd>G</kbd>) preenche uma área de uma cor só. Gire com o botão direito do mouse ou segurando <kbd>Espaço</kbd>. Clicar com o botão do meio (a roda) pega a cor, e girar a roda dá zoom.
+        Atalhos: <kbd>B</kbd> <kbd>E</kbd> <kbd>G</kbd> <kbd>I</kbd> <kbd>R</kbd>, <kbd>[</kbd> <kbd>]</kbd> para o tamanho, <kbd>Ctrl</kbd>+<kbd>Z</kbd> desfaz e <kbd>Ctrl</kbd>+<kbd>Y</kbd> refaz. <kbd>O</kbd> liga e desliga a camada externa, <kbd>T</kbd> mostra a textura 2D e <kbd>P</kbd> pausa a animação.
       </p>
     </div>
 
@@ -145,6 +176,20 @@
         <input type="checkbox" id="shadeToggle" checked>
         Sombreamento suave
       </label>
+    </div>
+
+    <div class="panel">
+      <h2>Pose e imagem</h2>
+      <div class="pose-grid" id="poseGrid" role="group" aria-label="Pose do boneco"></div>
+      <div class="pose-actions">
+        <button class="btn" id="posePause" type="button">Pausar animação</button>
+        <button class="btn btn-primary" id="shotBtn" type="button">Salvar imagem do boneco</button>
+      </div>
+      <label class="toggle">
+        <input type="checkbox" id="shotTransparent" checked>
+        Fundo transparente
+      </label>
+      <p class="hint">A imagem sai com a pose e o ângulo que você está vendo. Pause a animação no quadro que quiser antes de salvar.</p>
     </div>
 
     <div class="panel">
