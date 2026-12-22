@@ -7,7 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=4">
+<link rel="stylesheet" href="style.css?v=5">
 </head>
 <body>
 
@@ -73,7 +73,44 @@
   </section>
 
   <aside class="side">
-    <div class="side-col">
+    <div class="tabs" role="tablist" aria-label="Seções do editor">
+      <button class="tab" role="tab" id="tab-paint" data-tab="paint" aria-selected="true" aria-controls="pane-paint">Pintar</button>
+      <button class="tab" role="tab" id="tab-model" data-tab="model" aria-selected="false" aria-controls="pane-model" tabindex="-1">Boneco</button>
+      <button class="tab" role="tab" id="tab-skins" data-tab="skins" aria-selected="false" aria-controls="pane-skins" tabindex="-1">Skins</button>
+    </div>
+
+    <div class="tab-panes">
+      <section class="pane" id="pane-paint" role="tabpanel" aria-labelledby="tab-paint">
+    <div class="panel">
+      <h2>Ferramentas</h2>
+      <div class="tools">
+        <button class="btn tool" data-tool="paint" aria-pressed="true">Pincel</button>
+        <button class="btn tool" data-tool="erase" aria-pressed="false">Borracha</button>
+        <button class="btn tool" data-tool="fill" aria-pressed="false">Balde</button>
+        <button class="btn tool" data-tool="pick" aria-pressed="false">Conta-gotas</button>
+        <button class="btn tool" data-tool="orbit" aria-pressed="false">Girar</button>
+      </div>
+      <div class="brush-row" role="group" aria-label="Tamanho do pincel">
+        <span>Tamanho</span>
+        <button class="btn bsize" data-size="1" aria-pressed="true">1 px</button>
+        <button class="btn bsize" data-size="2" aria-pressed="false">2 px</button>
+        <button class="btn bsize" data-size="3" aria-pressed="false">3 px</button>
+      </div>
+      <div class="actions tool-actions">
+        <button class="btn" id="undoBtn">Desfazer</button>
+        <button class="btn" id="redoBtn">Refazer</button>
+        <button class="btn" id="clearOuterBtn">Limpar externa</button>
+        <button class="btn" id="clearBaseBtn">Limpar base</button>
+      </div>
+      <details class="help fold">
+        <summary>Atalhos e dicas</summary>
+        <p class="hint">
+        Clique e arraste no boneco para pintar. O balde (<kbd>G</kbd>) preenche uma área de uma cor só. Gire com o botão direito do mouse ou segurando <kbd>Espaço</kbd>. Clicar com o botão do meio (a roda) pega a cor, e girar a roda dá zoom.
+        Atalhos: <kbd>B</kbd> <kbd>E</kbd> <kbd>G</kbd> <kbd>I</kbd> <kbd>R</kbd>, <kbd>[</kbd> <kbd>]</kbd> para o tamanho, <kbd>Ctrl</kbd>+<kbd>Z</kbd> desfaz e <kbd>Ctrl</kbd>+<kbd>Y</kbd> refaz. <kbd>O</kbd> liga e desliga a camada externa, <kbd>T</kbd> mostra a textura 2D e <kbd>P</kbd> pausa a animação.
+        </p>
+      </details>
+    </div>
+
     <div class="panel">
       <h2>Cor</h2>
       <div class="color-row">
@@ -96,49 +133,14 @@
         <div class="swatches" id="savedSwatches" role="group" aria-label="Minha paleta"></div>
         <p class="empty-note" id="savedEmpty">Clique em "+ Salvar cor" para guardar a cor atual.</p>
       </div>
-      <div class="color-group">
-        <div class="color-head"><span>Cores rápidas</span></div>
+      <details class="color-group fold">
+        <summary>Cores rápidas</summary>
         <div class="swatches" id="swatches" role="group" aria-label="Cores rápidas"></div>
-      </div>
+      </details>
     </div>
+      </section>
 
-    <div class="panel">
-      <h2>Ferramentas</h2>
-      <div class="tools">
-        <button class="btn tool" data-tool="paint" aria-pressed="true">Pincel</button>
-        <button class="btn tool" data-tool="erase" aria-pressed="false">Borracha</button>
-        <button class="btn tool" data-tool="fill" aria-pressed="false">Balde</button>
-        <button class="btn tool" data-tool="pick" aria-pressed="false">Conta-gotas</button>
-        <button class="btn tool" data-tool="orbit" aria-pressed="false">Girar</button>
-      </div>
-      <div class="brush-row" role="group" aria-label="Tamanho do pincel">
-        <span>Tamanho</span>
-        <button class="btn bsize" data-size="1" aria-pressed="true">1 px</button>
-        <button class="btn bsize" data-size="2" aria-pressed="false">2 px</button>
-        <button class="btn bsize" data-size="3" aria-pressed="false">3 px</button>
-      </div>
-      <p class="hint">
-        Clique e arraste no boneco para pintar. O balde (<kbd>G</kbd>) preenche uma área de uma cor só. Gire com o botão direito do mouse ou segurando <kbd>Espaço</kbd>. Clicar com o botão do meio (a roda) pega a cor, e girar a roda dá zoom.
-        Atalhos: <kbd>B</kbd> <kbd>E</kbd> <kbd>G</kbd> <kbd>I</kbd> <kbd>R</kbd>, <kbd>[</kbd> <kbd>]</kbd> para o tamanho, <kbd>Ctrl</kbd>+<kbd>Z</kbd> desfaz e <kbd>Ctrl</kbd>+<kbd>Y</kbd> refaz. <kbd>O</kbd> liga e desliga a camada externa, <kbd>T</kbd> mostra a textura 2D e <kbd>P</kbd> pausa a animação.
-      </p>
-    </div>
-
-    <div class="panel">
-      <h2>Skin</h2>
-      <div class="actions">
-        <button class="btn" id="undoBtn">Desfazer</button>
-        <button class="btn" id="redoBtn">Refazer</button>
-        <button class="btn" id="clearOuterBtn">Limpar externa</button>
-        <button class="btn" id="clearBaseBtn">Limpar base</button>
-        <button class="btn" id="steveBtn">Restaurar base</button>
-        <button class="btn" id="importBtn">Importar PNG</button>
-      </div>
-      <p class="hint">Também dá para arrastar o PNG da skin para qualquer lugar da página ou colar com <kbd>Ctrl</kbd>+<kbd>V</kbd>. Seu trabalho é salvo automaticamente neste navegador.</p>
-      <input type="file" id="fileInput" class="visually-hidden" accept="image/png,image/*" multiple tabindex="-1">
-    </div>
-    </div>
-
-    <div class="side-col">
+      <section class="pane" id="pane-model" role="tabpanel" aria-labelledby="tab-model" hidden>
     <div class="panel">
       <h2>Partes do corpo</h2>
       <div class="body-map" id="bodyMap" role="group" aria-label="Mostrar ou ocultar partes do corpo"></div>
@@ -191,6 +193,18 @@
       </label>
       <p class="hint">A imagem sai com a pose e o ângulo que você está vendo. Pause a animação no quadro que quiser antes de salvar.</p>
     </div>
+      </section>
+
+      <section class="pane" id="pane-skins" role="tabpanel" aria-labelledby="tab-skins" hidden>
+    <div class="panel">
+      <h2>Importar e restaurar</h2>
+      <div class="actions">
+        <button class="btn" id="steveBtn">Restaurar base</button>
+        <button class="btn" id="importBtn">Importar PNG</button>
+      </div>
+      <p class="hint">Também dá para arrastar o PNG da skin para qualquer lugar da página ou colar com <kbd>Ctrl</kbd>+<kbd>V</kbd>. Seu trabalho é salvo automaticamente neste navegador.</p>
+      <input type="file" id="fileInput" class="visually-hidden" accept="image/png,image/*" multiple tabindex="-1">
+    </div>
 
     <div class="panel">
       <h2>Galeria do site</h2>
@@ -216,13 +230,16 @@
       <p class="hint">Clique na skin para abrir como nova camada. As skins ficam neste navegador; use o backup para levar para outro aparelho.</p>
       <input type="file" id="libFileInput" class="visually-hidden" accept="application/json,.json" tabindex="-1">
     </div>
+      </section>
+    </div>
 
-    <button class="btn btn-primary" id="downloadBtn">Baixar PNG</button>
+    <div class="side-foot">
+      <button class="btn btn-primary" id="downloadBtn">Baixar PNG</button>
     </div>
   </aside>
 </main>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-<script src="script.js?v=4"></script>
+<script src="script.js?v=5"></script>
 </body>
 </html>

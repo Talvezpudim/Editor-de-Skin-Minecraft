@@ -2128,6 +2128,35 @@
   document.getElementById('shotBtn').addEventListener('click', saveBodyImage);
 
   /* ============================================================
+     Abas da barra lateral
+     ============================================================ */
+  const tabButtons = Array.from(document.querySelectorAll('.tab'));
+
+  function showTab(name, focus) {
+    tabButtons.forEach(b => {
+      const on = b.dataset.tab === name;
+      b.setAttribute('aria-selected', String(on));
+      b.tabIndex = on ? 0 : -1;
+      document.getElementById('pane-' + b.dataset.tab).hidden = !on;
+      if (on && focus) b.focus();
+    });
+    ui.tab = name;
+    saveUI();
+  }
+
+  tabButtons.forEach((b, i) => {
+    b.addEventListener('click', () => showTab(b.dataset.tab));
+    b.addEventListener('keydown', e => {
+      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+      e.preventDefault();
+      const n = (i + (e.key === 'ArrowRight' ? 1 : -1) + tabButtons.length) % tabButtons.length;
+      showTab(tabButtons[n].dataset.tab, true);
+    });
+  });
+
+  showTab(tabButtons.some(b => b.dataset.tab === ui.tab) ? ui.tab : 'paint');
+
+  /* ============================================================
      Inicialização
      ============================================================ */
   skins.push(createSkin(BASE_NAME));
