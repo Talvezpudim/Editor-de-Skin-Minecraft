@@ -47,48 +47,20 @@
     drawThumb(activeSkin());
   }
 
-  // Skin inspirada no Steve, gerada por código (formato moderno 64x64)
-  function drawSteve() {
-    const R = (x, y, w, h, c) => { ctx.fillStyle = c; ctx.fillRect(x, y, w, h); };
-    const SKIN = '#c58c68', SKIN_D = '#a8704f', HAIR = '#3b2a1a', MOUTH = '#7b4a34';
-    const SHIRT = '#2aa7b0', PANTS = '#3a3f9c', SHOE = '#6d6d6d';
+  // Base padrão: skin "Pérola" (modelo clássico), embutida no código
+  const BASE_NAME = 'Pérola';
+  const baseImg = new Image();
+  const baseReady = new Promise(resolve => {
+    baseImg.onload = () => resolve(true);
+    baseImg.onerror = () => resolve(false);
+  });
+  baseImg.src = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAACrklEQVR4Ae3BsWrkRhzA4Z8GseyeGLJ7gmH3ijSpQiBp0qTYZwj7Bpsyb5InyFsc7oJfIBiXSWHjzuBijUBIZvgzYjBsToVhCKs5n3Vgw+j7Mj7jwT0eiTg7vyBmv9tmvGGKxCkSp0icInGKxCkSp0hc9uAejwwQ5ykWM4aI8xSLGUPEeYrFjCHiPB/ev8t4RUqc5xRxnp44zyniPD1xnlPEeXriPKeI87wFihPEeWLEeWLEeWLEed6KnE/EeWLEeWLEeWLEed4qReKUlY4hVjqsdAyx0mGlY4iVDisdQ6x0vLacT6x0xFjpiLHSEWOl463KWyukLON/Lq/ujgSub24J7XfbjIjLq7sjEdc3t8Tsd9uMiAf3eCRwdn5BaL/bZnwBReIUiVMkLvvr76sjA6qq5v5QEVpvDMaUPPn3n2vWG0Pv/lDRW28Mp9wfKnrrjaF3f6jorTeGU+4PFb//9itDxHmsdIR0MadYzHjyzSLPiMi/+3bNkHKlMaYkVK40S10QKleanjElvXKlOcWYkl650vSMKemVK80pxpSI8wyx0tFaYYyckcqVZqkLQktdELPUBaGlLngtOSMtdYEu5oR0MSdGF3NCupjzWhSJUyROkThF4nJGaq3wpLVCTGuFUGuFmNYKMa0V6sYyhiJxisTlrRWG1I2lqmpi6sbypG4sMXVjCdWNJaZuLDF1Y6mqmslkMplMJpPJZDKZTCaTL5HxlV1e3R0JXN/cEtrvthkRD+7xSODs/ILQfrfN+IoUiVMkTpG4jJH++PPjkcB6YzCm5DmqquaXn38gpIs5xWLGc4jzfHj/LmOEnJF+/Ol7QuVKs9QFz1GuNK0VXspKx1iKxCkSp0icInGKxCkSl/PK6sbyUq0VxlIkTpG4nJGqqual6sZSVTUvVTeWsf4D69QLoo4HrZ0AAAAASUVORK5CYII=';
 
-    ctx.clearRect(0, 0, TEX, TEX);
-
-    // Cabeça
-    R(0, 0, 32, 16, SKIN);
-    R(8, 0, 8, 8, HAIR);          // topo
-    R(24, 8, 8, 8, HAIR);         // trás
-    R(8, 8, 8, 2, HAIR);          // franja
-    R(0, 8, 8, 3, HAIR);          // lados (parte de cima)
-    R(16, 8, 8, 3, HAIR);
-    R(0, 8, 3, 8, HAIR);          // lados (parte de trás)
-    R(21, 8, 3, 8, HAIR);
-    R(8, 14, 8, 2, SKIN_D);       // queixo
-    R(10, 14, 4, 1, MOUTH);       // boca
-    R(9, 12, 1, 1, '#ffffff');    // olhos
-    R(10, 12, 1, 1, '#4b3fa8');
-    R(13, 12, 1, 1, '#4b3fa8');
-    R(14, 12, 1, 1, '#ffffff');
-
-    // Corpo
-    R(16, 16, 24, 16, SHIRT);
-
-    // Braço direito e esquerdo
-    R(40, 16, 16, 16, SKIN);
-    R(44, 16, 8, 4, SHIRT);
-    R(40, 20, 16, 4, SHIRT);
-    R(32, 48, 16, 16, SKIN);
-    R(36, 48, 8, 4, SHIRT);
-    R(32, 52, 16, 4, SHIRT);
-
-    // Perna direita e esquerda
-    R(0, 16, 16, 16, PANTS);
-    R(0, 28, 16, 4, SHOE);
-    R(8, 16, 4, 4, SHOE);
-    R(16, 48, 16, 16, PANTS);
-    R(16, 60, 16, 4, SHOE);
-    R(24, 48, 4, 4, SHOE);
+  function drawBase(target) {
+    const c = target || ctx;
+    c.clearRect(0, 0, TEX, TEX);
+    c.imageSmoothingEnabled = false;
+    c.drawImage(baseImg, 0, 0);
   }
 
   /* ============================================================
@@ -1614,7 +1586,7 @@
 
   document.getElementById('steveBtn').addEventListener('click', () => {
     pushUndo();
-    drawSteve();
+    drawBase();
     refreshTexture();
   });
 
@@ -2158,9 +2130,15 @@
   /* ============================================================
      Inicialização
      ============================================================ */
-  skins.push(createSkin('Steve'));
+  skins.push(createSkin(BASE_NAME));
   selectSkin(0);
-  drawSteve();
+  const firstSkin = skins[0];
+  baseReady.then(ok => {
+    if (!ok) return;
+    drawBase(firstSkin.ctx);
+    // se um trabalho salvo já substituiu as skins, não mexe
+    if (skins.includes(firstSkin)) { recomposite(); drawThumb(firstSkin); }
+  });
   renderSkinList();
   recomposite();
   applyShading();
