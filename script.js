@@ -2128,6 +2128,171 @@
   document.getElementById('shotBtn').addEventListener('click', saveBodyImage);
 
   /* ============================================================
+     Buscar skin pelo nick (MC-Heads)
+     ============================================================ */
+  const NICK_KEY = 'editor-skins-3d.nicks.v1';
+  const NICK_RE = /^(?:[A-Za-z0-9_]{3,16}|[0-9a-fA-F]{32}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})$/;
+  const nickInput = document.getElementById('nickInput');
+  const nickBtn = document.getElementById('nickBtn');
+  const nickMsg = document.getElementById('nickMsg');
+  const nickResult = document.getElementById('nickResult');
+  const nickFigure = document.getElementById('nickFigure');
+  const nickName = document.getElementById('nickName');
+  const nickModel = document.getElementById('nickModel');
+  const nickHistory = document.getElementById('nickHistory');
+
+  let nickHist = [];
+  try {
+    const d = JSON.parse(localStorage.getItem(NICK_KEY));
+    if (Array.isArray(d)) nickHist = d.filter(n => typeof n === 'string' && NICK_RE.test(n)).slice(0, 8);
+  } catch (err) { /* sem histórico */ }
+
+  let nickSkin = null;     // { name, canvas, slim, legacy }
+  let nickToken = 0;       // ignora respostas de buscas antigas
+
+  function nickStatus(text) {
+    nickMsg.textContent = text;
+    nickMsg.hidden = !text;
+  }
+
+  function renderNickHistory() {
+    nickHistory.textContent = '';
+    nickHist.forEach(n => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'mini-btn';
+      b.textContent = n;
+      b.title = 'Buscar ' + n + ' de novo';
+      b.addEventListener('click', () => { nickInput.value = n; searchNick(); });
+      nickHistory.appendChild(b);
+    });
+  }
+
+  function rememberNick(n) {
+    nickHist = [n, ...nickHist.filter(v => v.toLowerCase() !== n.toLowerCase())].slice(0, 8);
+    try { localStorage.setItem(NICK_KEY, JSON.stringify(nickHist)); } catch (err) { /* ignora */ }
+    renderNickHistory();
+  }
+
+  function loadCorsImage(url) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error('cors'));
+      img.src = url;
+    });
+  }
+
+  // Baixa o PNG da skin do MC-Heads. Se o fetch for bloqueado, tenta como imagem com CORS.
+  async function fetchNickImage(id) {
+    const url = 'https://mc-heads.net/skin/' + encodeURIComponent(id);
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 12000);
+    try {
+      const r = await fetch(url, { signal: ctl.signal });
+      if (!r.ok) throw new Error('http ' + r.status);
+      return await loadImage(await r.blob());
+    } catch (err) {
+      return await loadCorsImage(url);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // Skin "slim" não usa as 2 últimas colunas do braço (x 54 e 55)
+  function detectSlim(cx) {
+    const d = cx.getImageData(54, 20, 2, 12).data;
+    for (let i = 3; i < d.length; i += 4) if (d[i] !== 0) return false;
+    return true;
+  }
+
+  async function searchNick() {
+    const raw = nickInput.value.trim();
+    nickResult.hidden = true;
+    if (!NICK_RE.test(raw)) {
+      nickStatus('Nick inválido. Use de 3 a 16 letras, números ou _ (ou um UUID).');
+      return;
+    }
+    const token = ++nickToken;
+    nickBtn.disabled = true;
+    nickStatus('Buscando "' + raw + '"…');
+
+    try {
+      const img = await fetchNickImage(raw);
+      if (token !== nickToken) return;
+
+      const legacy = img.width === TEX && img.height === TEX / 2;
+      if (!legacy && !(img.width === TEX && img.height === TEX)) throw new Error('size');
+
+      const c = document.createElement('canvas');
+      c.width = c.height = TEX;
+      const cx = c.getContext('2d');
+      cx.imageSmoothingEnabled = false;
+      if (legacy) convertLegacy(cx, img); else cx.drawImage(img, 0, 0);
+
+      const slim = !legacy && detectSlim(cx);
+      nickSkin = { name: raw, canvas: c, slim, legacy };
+      drawFigure(nickFigure, c);
+      nickName.textContent = raw;
+      nickModel.textContent = 'Modelo ' + (slim ? 'Slim' : 'Clássico') + (legacy ? ' · skin antiga (64 × 32) convertida' : '');
+      nickResult.hidden = false;
+      nickStatus('');
+      rememberNick(raw);
+    } catch (err) {
+      if (token !== nickToken) return;
+      nickResult.hidden = true;
+      if (err && err.message === 'size') {
+        nickStatus('O serviço devolveu uma imagem que não é uma skin válida.');
+      } else {
+        nickMsg.textContent = 'Não foi possível buscar agora. O MC-Heads pode estar fora do ar ou bloqueando o acesso por este site. ';
+        const a = document.createElement('a');
+        a.href = 'https://mc-heads.net/download/' + encodeURIComponent(raw);
+        a.target = '_blank';
+        a.rel = 'noopener';
+        a.textContent = 'Baixe a skin lá';
+        nickMsg.append(a, ' e arraste o PNG para esta página.');
+        nickMsg.hidden = false;
+      }
+    } finally {
+      if (token === nickToken) nickBtn.disabled = false;
+    }
+  }
+
+  nickBtn.addEventListener('click', searchNick);
+  nickInput.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); searchNick(); } });
+
+  document.getElementById('nickOpen').addEventListener('click', () => {
+    if (!nickSkin) return;
+    if (skins.length >= MAX_SKINS) { flash('Limite de ' + MAX_SKINS + ' skins atingido.'); return; }
+    const sk = createSkin(nickSkin.name.slice(0, 24));
+    sk.ctx.drawImage(nickSkin.canvas, 0, 0);
+    insertSkin(sk);
+    if (nickSkin.slim !== isSlim) {
+      setModel(nickSkin.slim);
+      flash('Skin de ' + nickSkin.name + ' aberta. Modelo trocado para ' + (nickSkin.slim ? 'Slim' : 'Clássico') + '.');
+    } else {
+      flash('Skin de ' + nickSkin.name + ' aberta como nova camada.');
+    }
+  });
+
+  document.getElementById('nickSave').addEventListener('click', () => {
+    if (!nickSkin) return;
+    const id = 'nick:' + nickSkin.name.toLowerCase();
+    if (library.some(e => e.id === id)) { flash('A skin de ' + nickSkin.name + ' já está nas suas skins salvas.'); return; }
+    if (library.length >= MAX_LIB) { flash('Limite de ' + MAX_LIB + ' skins salvas atingido.'); return; }
+    library.unshift({ id, name: nickSkin.name.slice(0, 24), fav: false, ts: Date.now(), data: nickSkin.canvas.toDataURL('image/png') });
+    if (persistLibrary()) { renderLibrary(); flash('Skin de ' + nickSkin.name + ' guardada nas suas skins salvas.'); }
+    else library.shift();
+  });
+
+  document.getElementById('nickDl').addEventListener('click', () => {
+    if (nickSkin) downloadDataUrl(nickSkin.canvas.toDataURL('image/png'), slug(nickSkin.name) + '.png');
+  });
+
+  renderNickHistory();
+
+  /* ============================================================
      Abas da barra lateral
      ============================================================ */
   const tabButtons = Array.from(document.querySelectorAll('.tab'));

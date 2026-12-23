@@ -91,7 +91,7 @@ button, input { font: inherit; color: inherit; }
 
 .tabs {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 6px;
   padding: 5px;
   background: var(--panel);
@@ -796,6 +796,37 @@ kbd {
 /* ligada: borda azul na base e amarela na externa; desligada: borda transparente */
 .chip-base:has(input:checked)  { border-color: #4f9dff; background: rgba(79, 157, 255, 0.16); color: var(--text); }
 .chip-outer:has(input:checked) { border-color: #fbbf24; background: rgba(251, 191, 36, 0.16); color: var(--text); }
+
+/* ---------- Buscar skin pelo nick ---------- */
+.search-row { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+.search-row .hex { padding: 9px 12px; }
+.nick-history { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.nick-history:empty { display: none; }
+.nick-msg { margin-top: 12px; line-height: 1.5; }
+.nick-msg a { color: var(--accent); }
+.nick-result {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-top: 14px;
+  padding: 12px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.nick-result[hidden] { display: none; }
+.nick-result canvas {
+  flex: none;
+  width: 72px;
+  height: 144px;
+  image-rendering: pixelated;
+  border-radius: 8px;
+  background: conic-gradient(#2a2e3b 0 25%, #232734 0 50%, #2a2e3b 0 75%, #232734 0) 0 0 / 12px 12px;
+}
+.nick-info { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
+.nick-info strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; }
+.nick-info span { color: var(--muted); font-size: 13px; }
+.nick-actions { display: grid; gap: 8px; margin-top: 8px; }
 
 @media (max-width: 1150px) {
   .layout { grid-template-columns: 1fr; padding: 16px; }

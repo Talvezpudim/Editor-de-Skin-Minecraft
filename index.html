@@ -7,7 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=7">
+<link rel="stylesheet" href="style.css?v=8">
 </head>
 <body>
 
@@ -94,6 +94,7 @@
       <button class="tab" role="tab" id="tab-paint" data-tab="paint" aria-selected="true" aria-controls="pane-paint">Pintar</button>
       <button class="tab" role="tab" id="tab-model" data-tab="model" aria-selected="false" aria-controls="pane-model" tabindex="-1">Boneco</button>
       <button class="tab" role="tab" id="tab-skins" data-tab="skins" aria-selected="false" aria-controls="pane-skins" tabindex="-1">Skins</button>
+      <button class="tab" role="tab" id="tab-search" data-tab="search" aria-selected="false" aria-controls="pane-search" tabindex="-1">Buscar</button>
     </div>
 
     <div class="tab-panes">
@@ -222,6 +223,30 @@
       <input type="file" id="libFileInput" class="visually-hidden" accept="application/json,.json" tabindex="-1">
     </div>
       </section>
+      <section class="pane" id="pane-search" role="tabpanel" aria-labelledby="tab-search" hidden>
+    <div class="panel">
+      <h2>Buscar skin pelo nick</h2>
+      <div class="search-row">
+        <input type="text" id="nickInput" class="hex" placeholder="Nick do Minecraft Java" maxlength="36" autocomplete="off" spellcheck="false" aria-label="Nick do Minecraft">
+        <button class="btn btn-primary" id="nickBtn" type="button">Buscar</button>
+      </div>
+      <div class="nick-history" id="nickHistory" aria-label="Buscas recentes"></div>
+      <p class="empty-note nick-msg" id="nickMsg">Digite um nick e clique em Buscar.</p>
+      <div class="nick-result" id="nickResult" hidden>
+        <canvas id="nickFigure" width="16" height="32" aria-label="Prévia da skin encontrada"></canvas>
+        <div class="nick-info">
+          <strong id="nickName"></strong>
+          <span id="nickModel"></span>
+          <div class="nick-actions">
+            <button class="btn btn-primary" id="nickOpen" type="button">Abrir como nova camada</button>
+            <button class="btn" id="nickSave" type="button">Guardar nas minhas skins</button>
+            <button class="btn" id="nickDl" type="button">Baixar PNG</button>
+          </div>
+        </div>
+      </div>
+      <p class="hint">A busca usa o serviço gratuito MC-Heads (mc-heads.net), e o nick digitado é enviado a ele. Funciona com contas do Minecraft Java. Se o nick não existir, o serviço pode devolver uma skin padrão.</p>
+    </div>
+      </section>
     </div>
 
     <div class="side-foot">
@@ -231,6 +256,6 @@
 </main>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-<script src="script.js?v=7"></script>
+<script src="script.js?v=8"></script>
 </body>
 </html>
