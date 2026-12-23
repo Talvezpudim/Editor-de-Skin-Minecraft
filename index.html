@@ -7,7 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=11">
+<link rel="stylesheet" href="style.css?v=12">
 </head>
 <body>
 
@@ -150,7 +150,15 @@
         <input type="color" id="colorPicker" class="color-picker" value="#4f9dff" aria-label="Escolher cor">
         <input type="text" id="hexInput" class="hex" value="#4f9dff" maxlength="7" spellcheck="false" aria-label="Código hexadecimal da cor">
       </div>
+      <div class="tone-header">
+        <span>Paleta</span>
+        <div role="group" aria-label="Estilo da paleta">
+          <button type="button" data-palette="art" aria-pressed="true">Artística</button>
+          <button type="button" data-palette="classic" aria-pressed="false">Tradicional</button>
+        </div>
+      </div>
       <div class="tones" id="tones" role="group" aria-label="Tons da cor escolhida, do escuro ao claro"></div>
+      <p id="toneHint" aria-live="polite"></p>
       <div class="color-group">
         <div class="color-head"><span>Recentes</span></div>
         <div class="swatches" id="recentSwatches" role="group" aria-label="Cores recentes"></div>
@@ -272,6 +280,6 @@
 </main>
 
 <script src="three.min.js"></script>
-<script src="script.js?v=11"></script>
+<script src="script.js?v=12"></script>
 </body>
 </html>

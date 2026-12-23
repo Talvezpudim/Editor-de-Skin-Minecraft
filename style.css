@@ -911,3 +911,38 @@ kbd {
   .quick select { flex: 1; }
   .tools .btn { padding-inline: 4px; font-size: 13px; }
 }
+
+.tone-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 16px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.tone-header [role="group"] {
+  display: flex;
+  padding: 3px;
+  background: var(--bg);
+  border-radius: 10px;
+}
+.tone-header button {
+  background: transparent;
+  border: 1px solid transparent;
+  color: #b3bbcf;
+  padding: 6px 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.tone-header button:hover { color: white; }
+.tone-header [aria-pressed="true"] {
+  background: #173c3c;
+  border-color: #32796d;
+  color: var(--accent);
+}
+#toneHint { margin: 9px 0 0; color: #aeb7cb; font-size: 12px; }
+@media (max-width: 360px) {
+  .tone-header button { padding-inline: 6px; }
+}

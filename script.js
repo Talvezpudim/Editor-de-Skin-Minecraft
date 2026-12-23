@@ -315,13 +315,55 @@
 
   // A escala permanece fixa ao alternar entre suas cores.
   const tones = document.getElementById('tones');
+  const paletteButtons = document.querySelectorAll('[data-palette]');
+  const toneHint = document.getElementById('toneHint');
+  const paletteKey = 'editor-skins-3d.palette';
+  let toneBase = color;
+  let artistic = true;
+  try { artistic = localStorage.getItem(paletteKey) !== 'classic'; } catch {}
+
+  function traditionalTone(rgb, amount) {
+    const end = amount < 0 ? 0 : 255;
+    return '#' + rgb.map(v => Math.round(v + (end - v) * Math.abs(amount))
+      .toString(16).padStart(2, '0')).join('');
+  }
+
+  function brightness(c) {
+    return 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
+  }
+
+  function artisticTone(base, amount) {
+    const { h, s } = base.getHSL({});
+    const depth = Math.abs(amount);
+    const shadow = amount < 0;
+    // Desloca o matiz pelo caminho mais curto até o violeta ou o dourado.
+    const target = shadow ? 255 : 46;
+    const delta = (target - h * 360 + 540) % 360 - 180;
+    const hue = s < 0.06 ? target : h * 360 + Math.max(-32, Math.min(32, delta * 0.55)) * depth;
+    const saturation = s < 0.06 ? s + depth * 0.17
+      : shadow ? s + (0.45 - s) * depth * 0.65 : s * (1 - depth * 0.46);
+    // Compensa a diferença de brilho entre matizes para ordenar os tons.
+    const light = brightness(base);
+    const goal = light + ((shadow ? 0 : 1) - light) * depth;
+    const tone = new THREE.Color();
+    let low = 0, high = 1;
+    for (let i = 0; i < 14; i++) {
+      const mid = (low + high) / 2;
+      tone.setHSL(hue / 360, saturation, mid);
+      if (brightness(tone) < goal) low = mid;
+      else high = mid;
+    }
+    return '#' + tone.toArray().map(v => Math.round(v * 255).toString(16).padStart(2, '0')).join('');
+  }
+
   function buildTones(hex) {
-    const rgb = hex.slice(1).match(/../g).map(v => parseInt(v, 16));
+    toneBase = hex.toLowerCase();
+    const rgb = toneBase.slice(1).match(/../g).map(v => parseInt(v, 16));
+    const base = new THREE.Color(toneBase);
     const palette = new Set();
     for (const amount of [-0.65, -0.45, -0.28, -0.14, 0, 0.16, 0.32, 0.5, 0.72]) {
-      const end = amount < 0 ? 0 : 255;
-      const channels = rgb.map(v => Math.round(v + (end - v) * Math.abs(amount)));
-      palette.add('#' + channels.map(v => v.toString(16).padStart(2, '0')).join(''));
+      if (!amount) palette.add(toneBase);
+      else palette.add(artistic ? artisticTone(base, amount) : traditionalTone(rgb, amount));
     }
     tones.replaceChildren();
     for (const tone of palette) {
@@ -342,7 +384,24 @@
   function markTone() {
     for (const b of tones.children) b.setAttribute('aria-pressed', String(b.dataset.tone === color));
   }
-  buildTones(color);
+  function renderPaletteMode() {
+    paletteButtons.forEach(b => b.setAttribute('aria-pressed',
+      String(b.dataset.palette === (artistic ? 'art' : 'classic'))));
+    toneHint.textContent = artistic
+      ? 'Sombras frias e luzes quentes com variação de saturação.'
+      : 'Misturas da cor original com preto e branco.';
+    buildTones(toneBase);
+  }
+
+  paletteButtons.forEach(b => b.addEventListener('click', () => {
+    const next = b.dataset.palette === 'art';
+    if (next === artistic) return;
+    artistic = next;
+    try { localStorage.setItem(paletteKey, b.dataset.palette); } catch {}
+    renderPaletteMode();
+    setColor(toneBase, true);
+  }));
+  renderPaletteMode();
 
   function setColor(c, keepTones = false) {
     if (!keepTones) buildTones(c);
