@@ -23,11 +23,6 @@ Envie todos para a raiz do repositório.
 - Busca de skin pelo nick (serviço gratuito MC-Heads; o nick digitado é enviado a mc-heads.net)
 - Galeria do site (pasta `skin/`), skins salvas com favoritos e backup em `.json`
 
-## Publicar no GitHub Pages
-
-1. Envie `index.html`, `style.css`, `script.js` e este `README.md` para a raiz do repositório.
-2. Vá em **Settings → Pages**, escolha **Deploy from a branch**, branch `main` e pasta `/ (root)`.
-3. Em alguns minutos o site fica em `https://SEU-USUARIO.github.io/NOME-DO-REPOSITORIO/`.
 
 ## Galeria do site
 
