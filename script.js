@@ -45,6 +45,7 @@
   function refreshTexture() {
     recomposite();
     drawThumb(activeSkin());
+    updateHistory();
   }
 
   // Base padrão: skin "Pérola" (modelo clássico), embutida no código
@@ -90,6 +91,7 @@
       orbit.target.z + orbit.radius * sp * Math.cos(orbit.theta)
     );
     camera.lookAt(orbit.target);
+    camera.updateMatrixWorld();
     invalidate();
   }
 
@@ -219,7 +221,7 @@
       const { geo, faces } = buildBox(part, u, v, grow);
       const mesh = new THREE.Mesh(geo, materials[layer]);
       mesh.renderOrder = layer === 'outer' ? 1 : 0;
-      mesh.userData = { faces, label: part.label, layer };
+      mesh.userData = { faces, label: part.label, layer, partIndex: i };
       parent.add(mesh);
       layers[layer].push(mesh);
       meshesByPart[i][layer] = mesh;
@@ -257,7 +259,11 @@
   cursor.visible = false;
   cursor.renderOrder = 10;
   cursor.frustumCulled = false;
-  scene.add(cursor);
+  const reflectedCursor = cursor.clone();
+  reflectedCursor.geometry = cursorGeo.clone();
+  reflectedCursor.material = cursorMat.clone();
+  let reflectedRect = null;
+  scene.add(cursor, reflectedCursor);
 
   scene.updateMatrixWorld(true);
 
@@ -307,10 +313,43 @@
     swatchBox.appendChild(b);
   });
 
-  function setColor(c) {
+  // A escala permanece fixa ao alternar entre suas cores.
+  const tones = document.getElementById('tones');
+  function buildTones(hex) {
+    const rgb = hex.slice(1).match(/../g).map(v => parseInt(v, 16));
+    const palette = new Set();
+    for (const amount of [-0.65, -0.45, -0.28, -0.14, 0, 0.16, 0.32, 0.5, 0.72]) {
+      const end = amount < 0 ? 0 : 255;
+      const channels = rgb.map(v => Math.round(v + (end - v) * Math.abs(amount)));
+      palette.add('#' + channels.map(v => v.toString(16).padStart(2, '0')).join(''));
+    }
+    tones.replaceChildren();
+    for (const tone of palette) {
+      const button = document.createElement('button');
+      button.style.background = tone;
+      button.dataset.tone = tone;
+      button.title = tone;
+      button.setAttribute('aria-label', 'Usar tom ' + tone);
+      button.addEventListener('click', () => {
+        setColor(tone, true);
+        if (tool !== 'fill') setTool('paint');
+      });
+      tones.append(button);
+    }
+    markTone();
+  }
+
+  function markTone() {
+    for (const b of tones.children) b.setAttribute('aria-pressed', String(b.dataset.tone === color));
+  }
+  buildTones(color);
+
+  function setColor(c, keepTones = false) {
+    if (!keepTones) buildTones(c);
     color = c.toLowerCase();
     colorPicker.value = color;
     hexInput.value = color;
+    markTone();
     hexInput.removeAttribute('aria-invalid');
   }
 
@@ -322,6 +361,7 @@
     if (/^#[0-9a-f]{6}$/i.test(v)) {
       color = v.toLowerCase();
       colorPicker.value = color;
+      buildTones(color);
       hexInput.removeAttribute('aria-invalid');
     } else {
       hexInput.setAttribute('aria-invalid', 'true');
@@ -348,12 +388,33 @@
   const partButtons = [];
   let previewQueued = false;
 
-  const layerRows = {};
-  document.querySelectorAll('.layer-row').forEach(row => {
-    layerRows[row.dataset.layer] = { vis: row.querySelector('input') };
-  });
+  let paintTarget = 'auto';
+  const targetButtons = document.querySelectorAll('[data-target]');
+  const eyes = document.querySelectorAll('[data-eye]');
+
+  function canPaint(mesh) {
+    return mesh.visible && (paintTarget === 'auto' || mesh.userData.layer === paintTarget);
+  }
+
+  function chooseTarget(name) {
+    if (mode === 'paint' || tex2dMode) return;
+    paintTarget = name;
+    targetButtons.forEach(btn => btn.setAttribute('aria-pressed', String(btn.dataset.target === name)));
+    if (name !== 'auto') setLayerVisible(name, true);
+    else applyVisibility();
+  }
+
+  targetButtons.forEach(btn => btn.addEventListener('click', () => chooseTarget(btn.dataset.target)));
+  eyes.forEach(btn => btn.addEventListener('click', () => {
+    const name = btn.dataset.eye;
+    setLayerVisible(name, !layerVisible[name]);
+  }));
 
   function applyVisibility() {
+    hideCursor();
+    coordsEl.textContent = paintTarget !== 'auto' && !layerVisible[paintTarget]
+      ? 'Camada selecionada oculta · clique no olho para pintar'
+      : 'Passe o mouse sobre o boneco';
     meshesByPart.forEach((pair, i) => {
       pair.base.visible = partVisible[i] && layerVisible.base;
       pair.outer.visible = partVisible[i] && layerVisible.outer;
@@ -366,14 +427,10 @@
 
   function setLayerVisible(l, on) {
     layerVisible[l] = on;
-    layerRows[l].vis.checked = on;
+    eyes.forEach(btn => btn.setAttribute('aria-pressed', String(layerVisible[btn.dataset.eye])));
     applyVisibility();
-    hideCursor();
+    if (!on && paintTarget === l) flash('Pintura bloqueada. Selecione uma camada visível ou reative o olho.');
   }
-
-  Object.entries(layerRows).forEach(([name, row]) => {
-    row.vis.addEventListener('change', () => setLayerVisible(name, row.vis.checked));
-  });
 
   function applyShading() {
     Object.values(materials).forEach(m => {
@@ -480,6 +537,7 @@
     });
 
     scene.updateMatrixWorld(true);
+    followFocus();
     faceMap = null;
     maskDirty = true;
     invalidate2D();
@@ -543,6 +601,7 @@
   function selectSkin(i) {
     activeIdx = clamp(i, 0, skins.length - 1);
     ctx = skins[activeIdx].ctx;
+    updateHistory();
     skinList.querySelectorAll('.skin-select').forEach((b, k) =>
       b.setAttribute('aria-pressed', String(k === activeIdx))
     );
@@ -892,7 +951,7 @@
   });
 
   document.addEventListener('paste', e => {
-    if (e.target.matches && e.target.matches('input[type="text"], input[type="search"]')) return;
+    if (e.target.matches('input[type="text"], input[type="search"], select')) return;
     const files = e.clipboardData && e.clipboardData.files;
     if (files && files.length) { e.preventDefault(); importFiles(files); }
   });
@@ -1280,14 +1339,14 @@
   const ndc = new THREE.Vector2();
   const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
-  // Acha o pixel sob o mouse considerando as duas camadas ao mesmo tempo.
-  // Vale o que está visível: a camada de cima que tem cor naquele ponto. Se as duas
-  // estiverem vazias ali, vale a base (quando ligada). Camada desligada nunca é tocada.
-  function hitTest(cx, cy) {
+  // Uma superfície escolhida recebe tinta até nas áreas transparentes.
+  // O conta-gotas continua lendo a cor visível nas duas superfícies.
+  function hitTest(cx, cy, sample = false) {
     const r = dom.getBoundingClientRect();
     ndc.set(((cx - r.left) / r.width) * 2 - 1, -((cy - r.top) / r.height) * 2 + 1);
     raycaster.setFromCamera(ndc, camera);
-    const targets = [...layers.outer, ...layers.base].filter(m => m.visible);
+    const automatic = sample || paintTarget === 'auto';
+    const targets = (automatic ? [...layers.outer, ...layers.base] : layers[paintTarget]).filter(m => m.visible);
     if (!targets.length) return null;
     const hits = raycaster.intersectObjects(targets, false).filter(h => h.uv);
     if (!hits.length) return null;
@@ -1301,6 +1360,7 @@
       return { px, py, mesh: h.object, face, layer: h.object.userData.layer };
     };
 
+    if (!automatic) return toPixel(hits[0]);
     for (const h of hits) {
       const t = toPixel(h);
       if (compCtx.getImageData(t.px, t.py, 1, 1).data[3] > 0) return t;
@@ -1324,16 +1384,43 @@
       .addScaledVector(face.n, 0.04);
   }
 
-  function showCursor(hit) {
-    const { px, py, mesh, face } = hit;
-    const b = (tool === 'paint' || tool === 'erase') ? brushRect(hit) : { x0: px, y0: py, x1: px, y1: py };
+  const mirrorButton = document.getElementById('mirror');
+  let mirror = false;
+  function toggleMirror() {
+    if (mode || tex2dMode) return;
+    mirror = !mirror;
+    mirrorButton.setAttribute('aria-pressed', String(mirror));
+    hideCursor();
+    flash(mirror ? 'Espelho ligado para o pincel e a borracha.' : 'Espelho desligado.');
+  }
+  mirrorButton.addEventListener('click', toggleMirror);
+
+  // Troca os membros e as faces laterais e reflete o retângulo inteiro,
+  // inclusive quando o pincel tem tamanho par ou encosta na borda.
+  function reflection(hit, box) {
+    if (!mirror || !['paint', 'erase'].includes(tool)) return null;
+    const { partIndex, faces } = hit.mesh.userData;
+    const opposite = [0, 1, 3, 2, 5, 4][partIndex];
+    const mesh = meshesByPart[opposite][hit.layer];
+    if (!canPaint(mesh)) return null;
+    const face = mesh.userData.faces[[0, 1, 3, 2, 4, 5][faces.indexOf(hit.face)]];
+    const [x, y] = hit.face.rect;
+    const [u, v, width] = face.rect;
+    const sum = u + width - 1 + x;
+    return { mesh, face, box: {
+      x0: sum - box.x1, x1: sum - box.x0,
+      y0: v + box.y0 - y, y1: v + box.y1 - y
+    }};
+  }
+
+  function outline(line, mesh, face, b) {
     const corners = [
       pixelCorner(face, b.x0, b.y0),
       pixelCorner(face, b.x1 + 1, b.y0),
       pixelCorner(face, b.x1 + 1, b.y1 + 1),
       pixelCorner(face, b.x0, b.y1 + 1)
     ];
-    const attr = cursorGeo.getAttribute('position');
+    const attr = line.geometry.getAttribute('position');
     corners.forEach((c, i) => {
       mesh.localToWorld(c);
       attr.setXYZ(i, c.x, c.y, c.z);
@@ -1341,10 +1428,20 @@
     attr.needsUpdate = true;
 
     // contorno escuro sobre cores claras, claro sobre cores escuras
-    const d = compCtx.getImageData(px, py, 1, 1).data;
+    const d = compCtx.getImageData(b.x0, b.y0, 1, 1).data;
     const lum = d[3] === 0 ? 0 : 0.299 * d[0] + 0.587 * d[1] + 0.114 * d[2];
-    cursorMat.color.set(lum > 140 ? 0x000000 : 0xffffff);
+    line.material.color.set(lum > 140 ? 0x000000 : 0xffffff);
 
+  }
+
+  function showCursor(hit) {
+    const { px, py, mesh, face } = hit;
+    const b = (tool === 'paint' || tool === 'erase') ? brushRect(hit) : { x0: px, y0: py, x1: px, y1: py };
+    outline(cursor, mesh, face, b);
+    const other = reflection(hit, b);
+    reflectedCursor.visible = !!other;
+    reflectedRect = other ? other.box : null;
+    if (other) outline(reflectedCursor, other.mesh, other.face, other.box);
     hoverRect = b;
     invalidate2D();
     cursor.visible = true;
@@ -1353,6 +1450,8 @@
   }
 
   function hideCursor() {
+    reflectedCursor.visible = false;
+    reflectedRect = null;
     if (cursor.visible) { cursor.visible = false; invalidate(); }
     if (hoverRect) { hoverRect = null; invalidate2D(); }
   }
@@ -1378,7 +1477,13 @@
       strokePushed = true;
       if (tool === 'paint') addRecent(color);
     }
-    const { x0, y0, x1, y1 } = brushRect(hit);
+    const box = brushRect(hit);
+    paintBox(box);
+    const other = reflection(hit, box);
+    if (other) paintBox(other.box);
+  }
+
+  function paintBox({ x0, y0, x1, y1 }) {
     const w = x1 - x0 + 1, h = y1 - y0 + 1;
     if (tool === 'erase') {
       ctx.clearRect(x0, y0, w, h);
@@ -1400,6 +1505,12 @@
     lastX = x; lastY = y;
     refreshTexture();
     if (last) showCursor(last);
+  }
+
+  function updateHistory() {
+    const s = activeSkin();
+    document.getElementById('undoBtn').disabled = !s.undo.length;
+    document.getElementById('redoBtn').disabled = !s.redo.length;
   }
 
   function pushUndo() {
@@ -1436,7 +1547,7 @@
   }
 
   function pickColorAt(x, y, keepTool) {
-    const hit = hitTest(x, y);
+    const hit = hitTest(x, y, true);
     if (hit) pickPixel(hit.px, hit.py, keepTool);
   }
 
@@ -1487,6 +1598,7 @@
     const wantsOrbit = e.button === 2 || tool === 'orbit' || spaceDown;
     if (!wantsOrbit && e.button !== 0) return;
 
+    focusPart.blur();
     dom.setPointerCapture(e.pointerId);
     lastX = e.clientX; lastY = e.clientY;
 
@@ -1501,6 +1613,10 @@
 
     if (!activeSkin().visible) {
       flash('Essa skin está oculta. Marque o visto dela para pintar.');
+      return;
+    }
+    if (paintTarget !== 'auto' && !layerVisible[paintTarget]) {
+      flash('A camada selecionada está oculta. Clique no olho para pintar.');
       return;
     }
     if (![...layers.base, ...layers.outer].some(m => m.visible)) {
@@ -1529,7 +1645,7 @@
     if (mode === 'paint') { strokeTo(e.clientX, e.clientY); return; }
 
     if (tool === 'orbit' || spaceDown) { hideCursor(); return; }
-    const hit = hitTest(e.clientX, e.clientY);
+    const hit = hitTest(e.clientX, e.clientY, tool === 'pick');
     if (hit) showCursor(hit);
     else { hideCursor(); coordsEl.textContent = 'Passe o mouse sobre o boneco'; }
   });
@@ -1552,10 +1668,38 @@
     zoom(Math.exp(e.deltaY * 0.0012));
   }, { passive: false });
 
+  const focusPart = document.getElementById('focusPart');
+  PARTS.forEach((part, i) => focusPart.add(new Option(part.label, String(i))));
+  function followFocus() {
+    if (!focusPart.value) return;
+    meshesByPart[Number(focusPart.value)].base.getWorldPosition(orbit.target);
+    updateCamera();
+  }
+
+  function focusCamera() {
+    hideCursor();
+    if (!focusPart.value) {
+      orbit.target.set(0, 16, 0);
+      orbit.radius = DEFAULT_ORBIT.radius;
+    } else {
+      const i = Number(focusPart.value);
+      const p = PARTS[i];
+      meshesByPart[i].base.getWorldPosition(orbit.target);
+      orbit.radius = Math.max(28, 2.9 * p.h, 2.65 * (p.w + 1) / camera.aspect);
+      if (!partVisible[i]) flash('Essa parte está oculta. Clique nela no bonequinho para mostrar.');
+    }
+    updateCamera();
+  }
+  focusPart.addEventListener('change', focusCamera);
+  document.getElementById('quickOpen').onclick = () => fileInput.click();
+  document.getElementById('quickSave').onclick = () => document.getElementById('downloadBtn').click();
+
   /* ---------- Botões de câmera ---------- */
   document.getElementById('zoomIn').addEventListener('click', () => zoom(0.85));
   document.getElementById('zoomOut').addEventListener('click', () => zoom(1.18));
   document.getElementById('resetCam').addEventListener('click', () => {
+    focusPart.value = '';
+    orbit.target.set(0, 16, 0);
     Object.assign(orbit, DEFAULT_ORBIT);
     updateCamera();
   });
@@ -1614,7 +1758,7 @@
 
   /* ---------- Atalhos ---------- */
   document.addEventListener('keydown', e => {
-    if (e.target.matches && e.target.matches('input[type="text"], input[type="search"]')) return;
+    if (e.target.matches('input[type="text"], input[type="search"], select')) return;
     const k = e.key.toLowerCase();
 
     if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
@@ -1626,7 +1770,9 @@
       if (!spaceDown) { spaceDown = true; hideCursor(); updateCursorStyle(); }
       return;
     }
-    if (k === 'b') setTool('paint');
+    if (['0', '1', '2'].includes(k)) chooseTarget(['auto', 'base', 'outer'][Number(k)]);
+    else if (k === 'm' && !e.repeat) toggleMirror();
+    else if (k === 'b') setTool('paint');
     else if (k === 'e') setTool('erase');
     else if (k === 'g') setTool('fill');
     else if (k === 'i') setTool('pick');
@@ -1825,7 +1971,7 @@
     for (let y = 0; y < TEX; y++) {
       for (let x = 0; x < TEX; x++) {
         const f = map[y * TEX + x];
-        if (!f || !f.mesh.visible) mctx.fillRect(x * TS, y * TS, TS, TS);
+        if (!f || !canPaint(f.mesh)) mctx.fillRect(x * TS, y * TS, TS, TS);
       }
     }
     maskDirty = false;
@@ -1841,8 +1987,9 @@
     tctx.drawImage(skinCanvas, 0, 0, TEX_RES, TEX_RES);
     tctx.drawImage(maskCv, 0, 0);
     if (texGrid.checked) tctx.drawImage(gridCv, 0, 0);
-    if (hoverRect) {
-      const { x0, y0, x1, y1 } = hoverRect;
+    for (const rect of [hoverRect, reflectedRect]) {
+      if (!rect) continue;
+      const { x0, y0, x1, y1 } = rect;
       const x = x0 * TS, y = y0 * TS, w = (x1 - x0 + 1) * TS, h = (y1 - y0 + 1) * TS;
       tctx.lineWidth = 3;
       tctx.strokeStyle = '#000';
@@ -1897,6 +2044,7 @@
     if (!hit) { flash('Essa área da textura não é usada pelo boneco.'); return; }
     if (!hit.mesh.visible) { flash('Essa parte ou camada está oculta. Ligue-a para pintar.'); return; }
 
+    if (!canPaint(hit.mesh)) { flash('Selecione a camada correspondente ou use Auto.'); return; }
     if (tool === 'fill') { floodFill(hit); showCursor(hit); return; }
 
     texCanvas.setPointerCapture(e.pointerId);
@@ -1918,7 +2066,7 @@
       let last = null;
       for (let i = 1; i <= steps; i++) {
         const hit = hit2D(Math.round(tlx + (dx * i) / steps), Math.round(tly + (dy * i) / steps));
-        if (hit && hit.mesh.visible) { applyPixel(hit); last = hit; }
+        if (hit && canPaint(hit.mesh)) { applyPixel(hit); last = hit; }
       }
       tlx = x; tly = y;
       refreshTexture();
@@ -1927,11 +2075,11 @@
     }
 
     const hit = hit2D(x, y);
-    if (hit && hit.mesh.visible) { showCursor(hit); return; }
+    if (hit && canPaint(hit.mesh)) { showCursor(hit); return; }
     hideCursor();
     hoverRect = { x0: x, y0: y, x1: x, y1: y };
     invalidate2D();
-    coordsEl.textContent = `Textura · x ${x}, y ${y}` + (hit ? ' (oculto)' : ' (fora do boneco)');
+    coordsEl.textContent = `Textura · x ${x}, y ${y}` + (hit ? ' (protegido)' : ' (fora do boneco)');
   });
 
   function endTexPointer(e) {
@@ -2000,6 +2148,7 @@
     model.position.y = a.y;
     model.rotation.x = a.lean;
     model.updateMatrixWorld(true);
+    followFocus();
     invalidate();
   }
 
@@ -2105,6 +2254,8 @@
     renderer.getSize(prevSize);
     const prevRatio = renderer.getPixelRatio();
     const cursorWas = cursor.visible;
+    const reflectionWas = reflectedCursor.visible;
+    reflectedCursor.visible = false;
     const groundWas = groundMesh ? groundMesh.visible : false;
     cursor.visible = false;
     if (groundMesh) groundMesh.visible = false;
@@ -2118,6 +2269,7 @@
     renderer.setPixelRatio(prevRatio);
     renderer.setSize(prevSize.x, prevSize.y, false);
     cursor.visible = cursorWas;
+    reflectedCursor.visible = reflectionWas;
     if (groundMesh) groundMesh.visible = groundWas;
     invalidate();
 

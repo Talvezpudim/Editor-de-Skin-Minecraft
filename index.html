@@ -7,7 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=8">
+<link rel="stylesheet" href="style.css?v=11">
 </head>
 <body>
 
@@ -23,6 +23,14 @@
     <span class="brand-mark" aria-hidden="true"></span>
     Editor de Skins 3D
   </div>
+  <div class="quick">
+    <label for="focusPart">Foco</label>
+    <select id="focusPart" aria-label="Focar câmera em uma parte do corpo">
+      <option value="">Corpo inteiro</option>
+    </select>
+    <button class="btn" id="quickOpen">Abrir PNG</button>
+    <button class="btn btn-primary" id="quickSave">Baixar PNG</button>
+  </div>
 </header>
 
 <main class="layout">
@@ -37,20 +45,26 @@
       </div>
       <div class="corner-controls">
       <div class="body-map" id="bodyMap" role="group" aria-label="Mostrar ou ocultar partes do corpo"></div>
-      <div class="layer-chips" role="group" aria-label="Camadas do boneco">
-        <div class="layer-row" data-layer="base">
-          <label class="layer-chip chip-base" title="Base: cabeça, corpo, braços e pernas">
-            <input type="checkbox" checked>
-            <span>Base</span>
-          </label>
+        <div class="surfaces" role="group" aria-label="Camada de pintura">
+          <strong>Pintar em</strong>
+          <button data-target="auto" aria-pressed="true" title="Pintar o pixel visível (0)">Auto</button>
+          <div class="surface">
+            <button data-target="base" aria-pressed="false" title="Pintar só na camada Base (1)">Base</button>
+            <button data-eye="base" aria-pressed="true" aria-label="Mostrar camada Base" title="Mostrar ou ocultar Base">
+              <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+                <path d="M2 12Q12 -4 22 12Q12 28 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="M3 3L21 21"/>
+              </svg>
+            </button>
+          </div>
+          <div class="surface">
+            <button data-target="outer" aria-pressed="false" title="Pintar só na camada Externa (2)">Externa</button>
+            <button data-eye="outer" aria-pressed="true" aria-label="Mostrar camada Externa" title="Mostrar ou ocultar Externa">
+              <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+                <path d="M2 12Q12 -4 22 12Q12 28 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="M3 3L21 21"/>
+              </svg>
+            </button>
+          </div>
         </div>
-        <div class="layer-row" data-layer="outer">
-          <label class="layer-chip chip-outer" title="Externa: chapéu, jaqueta, mangas e calças (atalho O)">
-            <input type="checkbox" checked>
-            <span>Externa</span>
-          </label>
-        </div>
-      </div>
       </div>
       <div class="skin-strip" id="skinStrip">
         <div class="skin-list" id="skinList" role="group" aria-label="Skins"></div>
@@ -71,7 +85,7 @@
         </div>
       </div>
       <p class="fail" id="fail" hidden>
-        Não foi possível iniciar o visualizador 3D. Verifique sua conexão (a biblioteca Three.js é carregada de um CDN) e se o seu navegador tem suporte a WebGL.
+        Não foi possível iniciar o visualizador 3D. Verifique se o arquivo three.min.js está na pasta e se o seu navegador tem suporte a WebGL.
       </p>
     </div>
     <div class="tex-panel" id="texPanel" hidden>
@@ -80,12 +94,12 @@
         <label class="toggle"><input type="checkbox" id="texGrid" checked> Grade</label>
       </div>
       <canvas id="texCanvas" aria-label="Textura da skin, 64 por 64 pixels"></canvas>
-      <p class="hint">Pinte direto no arquivo 64 × 64. As áreas escuras não pertencem ao boneco ou estão ocultas, então não recebem tinta. Passe o mouse aqui e o pixel aparece no boneco.</p>
+      <p class="hint">Pinte direto no arquivo 64 × 64. As áreas escuras estão protegidas. Escolha Auto para pintar nas duas camadas visíveis. Passe o mouse aqui e o pixel aparece no boneco.</p>
     </div>
     </div>
     <div class="statusbar">
       <span id="coords">Passe o mouse sobre o boneco</span>
-      <span id="note"></span>
+      <span id="note" role="status"></span>
     </div>
   </section>
 
@@ -107,6 +121,7 @@
         <button class="btn tool" data-tool="fill" aria-pressed="false">Balde</button>
         <button class="btn tool" data-tool="pick" aria-pressed="false">Conta-gotas</button>
         <button class="btn tool" data-tool="orbit" aria-pressed="false">Girar</button>
+        <button class="btn" id="mirror" aria-pressed="false" title="Espelhar pincel e borracha (M)">Espelhar</button>
       </div>
       <div class="brush-row" role="group" aria-label="Tamanho do pincel">
         <span>Tamanho</span>
@@ -123,7 +138,7 @@
       <details class="help fold">
         <summary>Atalhos e dicas</summary>
         <p class="hint">
-        Clique e arraste no boneco para pintar. Você pinta o que está vendo: para pintar a base por baixo da roupa, desligue a camada Externa (<kbd>O</kbd>). A camada desligada fica protegida. O balde (<kbd>G</kbd>) preenche uma área de uma cor só. Gire com o botão direito do mouse ou segurando <kbd>Espaço</kbd>. Clicar com o botão do meio (a roda) pega a cor, e girar a roda dá zoom.
+        Clique e arraste no boneco para pintar. Escolha <b>Externa</b> (<kbd>2</kbd>) para desenhar roupas sobre a base visível, ou <b>Base</b> (<kbd>1</kbd>) para pintar por baixo. O olho mostra ou oculta cada camada. Em <b>Auto</b> (<kbd>0</kbd>), você pinta a cor visível e, se as duas camadas estiverem vazias, a base tem prioridade. Use <b>Espelhar</b> (<kbd>M</kbd>) para repetir o pincel e a borracha do outro lado da skin. Partes ocultas ficam protegidas. Escolha uma parte em <b>Foco</b> para aproximar a câmera. O balde (<kbd>G</kbd>) preenche uma área de uma cor só. Gire com o botão direito do mouse ou segurando <kbd>Espaço</kbd>. Clicar com o botão do meio (a roda) pega a cor, e girar a roda dá zoom.
         Atalhos: <kbd>B</kbd> <kbd>E</kbd> <kbd>G</kbd> <kbd>I</kbd> <kbd>R</kbd>, <kbd>[</kbd> <kbd>]</kbd> para o tamanho, <kbd>Ctrl</kbd>+<kbd>Z</kbd> desfaz e <kbd>Ctrl</kbd>+<kbd>Y</kbd> refaz. <kbd>O</kbd> liga e desliga a camada externa, <kbd>T</kbd> mostra a textura 2D e <kbd>P</kbd> pausa a animação.
         </p>
       </details>
@@ -135,6 +150,7 @@
         <input type="color" id="colorPicker" class="color-picker" value="#4f9dff" aria-label="Escolher cor">
         <input type="text" id="hexInput" class="hex" value="#4f9dff" maxlength="7" spellcheck="false" aria-label="Código hexadecimal da cor">
       </div>
+      <div class="tones" id="tones" role="group" aria-label="Tons da cor escolhida, do escuro ao claro"></div>
       <div class="color-group">
         <div class="color-head"><span>Recentes</span></div>
         <div class="swatches" id="recentSwatches" role="group" aria-label="Cores recentes"></div>
@@ -255,7 +271,7 @@
   </aside>
 </main>
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-<script src="script.js?v=8"></script>
+<script src="three.min.js"></script>
+<script src="script.js?v=11"></script>
 </body>
 </html>
