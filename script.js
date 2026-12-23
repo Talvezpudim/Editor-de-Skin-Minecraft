@@ -385,7 +385,7 @@
   shadeToggle.addEventListener('change', applyShading);
 
   /* ---------- Mapa de partes do corpo (vista frontal) ---------- */
-  const BODY_SCALE = 5;
+  const BODY_SCALE = 4;
   const CHECK_SVG =
     '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" ' +
     'stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';

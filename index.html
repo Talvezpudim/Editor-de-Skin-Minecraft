@@ -7,7 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=6">
+<link rel="stylesheet" href="style.css?v=7">
 </head>
 <body>
 
@@ -35,6 +35,8 @@
         <button class="icon-btn" id="zoomIn" aria-label="Aproximar">+</button>
         <button class="icon-btn" id="resetCam">Centralizar</button>
       </div>
+      <div class="corner-controls">
+      <div class="body-map" id="bodyMap" role="group" aria-label="Mostrar ou ocultar partes do corpo"></div>
       <div class="layer-chips" role="group" aria-label="Camadas do boneco">
         <div class="layer-row" data-layer="base">
           <label class="layer-chip chip-base" title="Base: cabeça, corpo, braços e pernas">
@@ -48,6 +50,7 @@
             <span>Externa</span>
           </label>
         </div>
+      </div>
       </div>
       <div class="skin-strip" id="skinStrip">
         <div class="skin-list" id="skinList" role="group" aria-label="Skins"></div>
@@ -156,13 +159,12 @@
 
       <section class="pane" id="pane-model" role="tabpanel" aria-labelledby="tab-model" hidden>
     <div class="panel">
-      <h2>Partes do corpo</h2>
-      <div class="body-map" id="bodyMap" role="group" aria-label="Mostrar ou ocultar partes do corpo"></div>
+      <h2>Modelo do boneco</h2>
       <div class="model-row">
         <button class="btn seg" data-model="classic" aria-pressed="true">Clássico</button>
         <button class="btn seg" data-model="slim" aria-pressed="false">Slim (feminino)</button>
       </div>
-      <p class="hint">Clique numa parte para escondê-la e alcançar o que está atrás dela.</p>
+      <p class="hint">Clique numa parte do bonequinho, no canto do visualizador, para escondê-la e alcançar o que está atrás dela.</p>
       <label class="toggle">
         <input type="checkbox" id="shadeToggle" checked>
         Sombreamento suave
@@ -229,6 +231,6 @@
 </main>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-<script src="script.js?v=6"></script>
+<script src="script.js?v=7"></script>
 </body>
 </html>
