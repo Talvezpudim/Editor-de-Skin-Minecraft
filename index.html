@@ -7,7 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=5">
+<link rel="stylesheet" href="style.css?v=6">
 </head>
 <body>
 
@@ -34,6 +34,20 @@
         <button class="icon-btn" id="zoomOut" aria-label="Afastar">−</button>
         <button class="icon-btn" id="zoomIn" aria-label="Aproximar">+</button>
         <button class="icon-btn" id="resetCam">Centralizar</button>
+      </div>
+      <div class="layer-chips" role="group" aria-label="Camadas do boneco">
+        <div class="layer-row" data-layer="base">
+          <label class="layer-chip chip-base" title="Base: cabeça, corpo, braços e pernas">
+            <input type="checkbox" checked>
+            <span>Base</span>
+          </label>
+        </div>
+        <div class="layer-row" data-layer="outer">
+          <label class="layer-chip chip-outer" title="Externa: chapéu, jaqueta, mangas e calças (atalho O)">
+            <input type="checkbox" checked>
+            <span>Externa</span>
+          </label>
+        </div>
       </div>
       <div class="skin-strip" id="skinStrip">
         <div class="skin-list" id="skinList" role="group" aria-label="Skins"></div>
@@ -105,7 +119,7 @@
       <details class="help fold">
         <summary>Atalhos e dicas</summary>
         <p class="hint">
-        Clique e arraste no boneco para pintar. O balde (<kbd>G</kbd>) preenche uma área de uma cor só. Gire com o botão direito do mouse ou segurando <kbd>Espaço</kbd>. Clicar com o botão do meio (a roda) pega a cor, e girar a roda dá zoom.
+        Clique e arraste no boneco para pintar. Você pinta o que está vendo: para pintar a base por baixo da roupa, desligue a camada Externa (<kbd>O</kbd>). A camada desligada fica protegida. O balde (<kbd>G</kbd>) preenche uma área de uma cor só. Gire com o botão direito do mouse ou segurando <kbd>Espaço</kbd>. Clicar com o botão do meio (a roda) pega a cor, e girar a roda dá zoom.
         Atalhos: <kbd>B</kbd> <kbd>E</kbd> <kbd>G</kbd> <kbd>I</kbd> <kbd>R</kbd>, <kbd>[</kbd> <kbd>]</kbd> para o tamanho, <kbd>Ctrl</kbd>+<kbd>Z</kbd> desfaz e <kbd>Ctrl</kbd>+<kbd>Y</kbd> refaz. <kbd>O</kbd> liga e desliga a camada externa, <kbd>T</kbd> mostra a textura 2D e <kbd>P</kbd> pausa a animação.
         </p>
       </details>
@@ -149,31 +163,6 @@
         <button class="btn seg" data-model="slim" aria-pressed="false">Slim (feminino)</button>
       </div>
       <p class="hint">Clique numa parte para escondê-la e alcançar o que está atrás dela.</p>
-    </div>
-
-    <div class="panel">
-      <h2>Camadas do modelo</h2>
-      <div class="layer-list">
-        <div class="layer-row" data-layer="outer">
-          <label class="layer-card">
-            <input type="checkbox" checked>
-            <span class="layer-text">
-              <span class="layer-name">Externa</span>
-              <span class="layer-sub">Chapéu, jaqueta, mangas e calças</span>
-            </span>
-          </label>
-        </div>
-        <div class="layer-row" data-layer="base">
-          <label class="layer-card">
-            <input type="checkbox" checked>
-            <span class="layer-text">
-              <span class="layer-name">Base</span>
-              <span class="layer-sub">Cabeça, corpo, braços e pernas</span>
-            </span>
-          </label>
-        </div>
-      </div>
-      <p class="hint">Você pinta o que está vendo no boneco, e a camada que está desligada fica protegida. Para pintar a base por baixo da roupa, desligue a externa (atalho <kbd>O</kbd>).</p>
       <label class="toggle">
         <input type="checkbox" id="shadeToggle" checked>
         Sombreamento suave
@@ -240,6 +229,6 @@
 </main>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-<script src="script.js?v=5"></script>
+<script src="script.js?v=6"></script>
 </body>
 </html>
