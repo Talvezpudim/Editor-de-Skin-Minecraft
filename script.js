@@ -356,6 +356,44 @@
     return '#' + tone.toArray().map(v => Math.round(v * 255).toString(16).padStart(2, '0')).join('');
   }
 
+  const harmonyMode = document.getElementById('harmonyMode');
+  const harmonies = document.getElementById('harmonies');
+  const harmonySteps = {
+    complement: [0, 180], analog: [0, -30, 30], triad: [0, 120, 240],
+    split: [0, 150, 210], square: [0, 90, 180, 270]
+  };
+  let harmonyBase = color;
+
+  function buildHarmony() {
+    const { h, s, l } = new THREE.Color(harmonyBase).getHSL({});
+    const neutral = s < 0.04 || l < 0.03 || l > 0.97;
+    const steps = harmonySteps[harmonyMode.value];
+    const info = document.getElementById('harmonyInfo');
+    info.textContent = neutral ? 'Para tons neutros, sugerimos cores a partir do azul.'
+      : 'Matizes a ' + steps.map(n => n + '°').join(' · ') + ' da cor de origem.';
+    harmonies.replaceChildren();
+    for (const angle of steps) {
+      const sample = new THREE.Color().setHSL((neutral ? 210 / 360 : h) + angle / 360,
+        neutral ? 0.48 : s, neutral ? 0.55 : l);
+      const hex = angle === 0 ? harmonyBase : '#' + sample.toArray()
+        .map(v => Math.round(255 * v).toString(16).padStart(2, '0')).join('');
+      const b = document.createElement('button');
+      b.style.background = hex;
+      b.style.color = brightness(new THREE.Color(hex)) > 0.56 ? '#11151d' : '#fff';
+      b.textContent = hex;
+      b.dataset.hex = hex;
+      b.setAttribute('aria-label', 'Usar ' + hex + ' na pintura');
+      b.addEventListener('click', () => {
+        setColor(hex, false, true);
+        if (!['fill', 'replace'].includes(tool)) setTool('paint');
+      });
+      harmonies.append(b);
+    }
+    markTone();
+  }
+  harmonyMode.addEventListener('change', buildHarmony);
+  buildHarmony();
+
   function buildTones(hex) {
     toneBase = hex.toLowerCase();
     const rgb = toneBase.slice(1).match(/../g).map(v => parseInt(v, 16));
@@ -374,7 +412,7 @@
       button.setAttribute('aria-label', 'Usar tom ' + tone);
       button.addEventListener('click', () => {
         setColor(tone, true);
-        if (tool !== 'fill') setTool('paint');
+        if (!['fill', 'replace'].includes(tool)) setTool('paint');
       });
       tones.append(button);
     }
@@ -382,6 +420,7 @@
   }
 
   function markTone() {
+    for (const b of harmonies.children) b.setAttribute('aria-pressed', String(b.dataset.hex === color));
     for (const b of tones.children) b.setAttribute('aria-pressed', String(b.dataset.tone === color));
   }
   function renderPaletteMode() {
@@ -403,23 +442,30 @@
   }));
   renderPaletteMode();
 
-  function setColor(c, keepTones = false) {
+  function setColor(c, keepTones = false, keepHarmony = false) {
+    if (!keepHarmony && !keepTones) {
+      harmonyBase = c.toLowerCase();
+      buildHarmony();
+    }
     if (!keepTones) buildTones(c);
     color = c.toLowerCase();
-    colorPicker.value = color;
+    colorPicker.style.backgroundColor = color;
     hexInput.value = color;
     markTone();
     hexInput.removeAttribute('aria-invalid');
   }
 
-  colorPicker.addEventListener('input', e => setColor(e.target.value));
+  colorPicker.style.backgroundColor = color;
+  setupColorStudio(colorPicker, () => color, useColor);
 
   hexInput.addEventListener('input', e => {
     let v = e.target.value.trim();
     if (!v.startsWith('#')) v = '#' + v;
     if (/^#[0-9a-f]{6}$/i.test(v)) {
       color = v.toLowerCase();
-      colorPicker.value = color;
+      colorPicker.style.backgroundColor = color;
+      harmonyBase = color;
+      buildHarmony();
       buildTones(color);
       hexInput.removeAttribute('aria-invalid');
     } else {
@@ -434,6 +480,8 @@
 
   function setTool(t) {
     tool = t;
+    document.getElementById('replaceOptions').hidden = t !== 'replace';
+    document.querySelector('.brush-options').hidden = t === 'replace';
     toolButtons.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.tool === t)));
     updateCursorStyle();
     hideCursor();
@@ -1053,16 +1101,67 @@
     del: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 7V4h4v3m-8 0l1 13h8l1-13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>'
   };
 
+  // Em cada braço, o modelo Slim deixa duas faixas livres na textura.
+  // Só consideramos braços com pixels para evitar confundir uma skin vazia.
+  function detectSlim(cx, name = '') {
+    const rgba = cx.getImageData(0,0,TEX,TEX).data;
+    function ink(x,y,w,h) {
+      let count = 0;
+      for (let row=y; row<y+h; row++) {
+        for (let col=x; col<x+w; col++) {
+          if (rgba[(row*TEX+col)*4+3]) count++;
+        }
+      }
+      return count;
+    }
+    const votes = [];
+    for (const [x,y] of [[40,16],[32,48],[40,32],[48,48]]) {
+      const body = ink(x,y+4,14,12);
+      const reserved = ink(x+14,y+4,2,12) + ink(x+10,y,2,4);
+      if (reserved >= 16) votes.push(-1);
+      else if (body >= 48 && reserved <= 2 && ink(x+13,y+4,1,12) >= 5) votes.push(1);
+    }
+    const sum = votes.reduce((a,b) => a+b,0);
+    if (sum) return sum > 0;
+    return /(?:^|[^a-z0-9])slim(?:$|[^a-z0-9])/i.test(name);
+  }
+
+  function thumbnail(img, cv, title, savedModel) {
+    const src = document.createElement('canvas');
+    src.width = src.height = TEX;
+    const cx = src.getContext('2d');
+    const legacy = img.width === TEX && img.height === 32;
+    if (legacy) convertLegacy(cx,img);
+    else cx.drawImage(img,0,0);
+    const slim = !legacy && (typeof savedModel === 'boolean' ? savedModel : detectSlim(cx,title));
+    drawFigure(cv,src,slim);
+    return slim;
+  }
+
+  function showModel(badge, slim) {
+    badge.className = 'skin-model';
+    badge.textContent = typeof slim === 'boolean' ? (slim ? 'Slim' : 'Clássico') : '…';
+    badge.dataset.model = typeof slim === 'boolean' ? (slim ? 'slim' : 'classic') : '';
+    badge.title = typeof slim === 'boolean' ? 'Braços de ' + (slim ? 3 : 4) + ' pixels' : 'Carregando';
+  }
+
+  function openDetected(sk, slim) {
+    insertSkin(sk);
+    if (isSlim !== slim) setModel(slim);
+    flash('“' + sk.name + '” aberta como nova camada · ' + (slim ? 'Slim' : 'Clássico'));
+  }
+
   // Desenha o boneco de frente (16x32) a partir da textura 64x64
-  function drawFigure(canvas, src) {
+  function drawFigure(canvas, src, slim = false) {
+    const w = slim ? 3 : 4;
     const c = canvas.getContext('2d');
     c.clearRect(0, 0, 16, 32);
     c.imageSmoothingEnabled = false;
     const parts = [
       [8, 8, 8, 8, 4, 0],    [40, 8, 8, 8, 4, 0],      // cabeça + chapéu
       [20, 20, 8, 12, 4, 8], [20, 36, 8, 12, 4, 8],    // corpo + jaqueta
-      [44, 20, 4, 12, 0, 8], [44, 36, 4, 12, 0, 8],    // braço direito
-      [36, 52, 4, 12, 12, 8],[52, 52, 4, 12, 12, 8],   // braço esquerdo
+      [44, 20, w, 12, 4-w, 8], [44, 36, w, 12, 4-w, 8],    // braço direito
+      [36, 52, w, 12, 12, 8],[52, 52, w, 12, 12, 8],   // braço esquerdo
       [4, 20, 4, 12, 4, 20], [4, 36, 4, 12, 4, 20],    // perna direita
       [20, 52, 4, 12, 8, 20],[4, 52, 4, 12, 8, 20]     // perna esquerda
     ];
@@ -1082,6 +1181,7 @@
     .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'skin';
 
   function renderLibrary() {
+    updateSavedNick();
     libGrid.textContent = '';
     const list = library
       .filter(e => !onlyFavs || e.fav)
@@ -1107,15 +1207,24 @@
       open.appendChild(cv);
 
       const img = new Image();
-      img.onload = () => drawFigure(cv, img);
+      const badge = document.createElement('span');
+      let slim;
+      showModel(badge);
+      open.disabled = true;
+      img.onload = () => {
+        slim = thumbnail(img,cv,entry.name,entry.slim);
+        showModel(badge,slim);
+        open.disabled = false;
+      };
+      img.onerror = () => { badge.textContent = 'Erro'; };
       img.src = entry.data;
 
       open.addEventListener('click', () => {
         if (skins.length >= MAX_SKINS) { flash('Limite de ' + MAX_SKINS + ' skins atingido.'); return; }
         const sk = createSkin(entry.name);
-        sk.ctx.drawImage(img, 0, 0);
-        insertSkin(sk);
-        flash('"' + entry.name + '" aberta como nova camada.');
+        if (img.height === 32) convertLegacy(sk.ctx,img);
+        else sk.ctx.drawImage(img, 0, 0);
+        openDetected(sk,slim);
       });
 
       const name = document.createElement('div');
@@ -1157,7 +1266,7 @@
         })
       );
 
-      card.append(open, name, tools);
+      card.append(open, name, badge, tools);
       libGrid.appendChild(card);
     });
   }
@@ -1171,6 +1280,7 @@
       name: n.trim().slice(0, 24) || 'Skin sem nome',
       fav: false,
       ts: Date.now(),
+      slim: isSlim,
       data: skinCanvas.toDataURL('image/png')
     };
     library.unshift(entry);
@@ -1202,7 +1312,7 @@
       let added = 0;
       incoming.filter(validEntry).forEach(e => {
         if (have.has(e.id) || library.length >= MAX_LIB) return;
-        library.push({ id: e.id, name: e.name.slice(0, 24), fav: !!e.fav, ts: +e.ts || Date.now(), data: e.data });
+        library.push({ id: e.id, slim: typeof e.slim === "boolean" ? e.slim : undefined, name: e.name.slice(0, 24), fav: !!e.fav, ts: +e.ts || Date.now(), data: e.data });
         added++;
       });
       if (added && persistLibrary()) renderLibrary();
@@ -1250,15 +1360,8 @@
         const w = g.img.width, h = g.img.height;
         if (w === TEX && (h === TEX || h === TEX / 2)) {
           g.ok = true;
-          // 64x32 (modelo antigo): converte numa tela temporária só para a miniatura
-          if (h === TEX / 2) {
-            const t = document.createElement('canvas');
-            t.width = t.height = TEX;
-            convertLegacy(t.getContext('2d'), g.img);
-            drawFigure(g.cv, t);
-          } else {
-            drawFigure(g.cv, g.img);
-          }
+          g.slim = thumbnail(g.img,g.cv,g.title);
+          if (g.badge) showModel(g.badge,g.slim);
         } else {
           g.bad = true;
           renderGallery();
@@ -1297,10 +1400,12 @@
       open.title = 'Abrir "' + g.title + '" como nova camada';
       open.setAttribute('aria-label', 'Abrir ' + g.title);
       open.appendChild(g.cv);
+      g.badge = document.createElement('span');
+      showModel(g.badge,g.slim);
       open.addEventListener('click', () => {
         if (skins.length >= MAX_SKINS) { flash('Limite de ' + MAX_SKINS + ' skins atingido.'); return; }
         const sk = galleryToSkin(g);
-        if (sk) { insertSkin(sk); flash('"' + g.title + '" aberta como nova camada.'); }
+        if (sk) openDetected(sk,g.slim);
       });
 
       const name = document.createElement('div');
@@ -1330,7 +1435,7 @@
           if (library.length >= MAX_LIB) { flash('Limite de ' + MAX_LIB + ' skins salvas atingido.'); return; }
           const sk = galleryToSkin(g);
           if (!sk) return;
-          library.unshift({ id, name: g.title.slice(0, 24), fav: false, ts: Date.now(), data: sk.canvas.toDataURL('image/png') });
+          library.unshift({ id, slim:g.slim, name: g.title.slice(0, 24), fav: false, ts: Date.now(), data: sk.canvas.toDataURL('image/png') });
           if (persistLibrary()) { renderLibrary(); flash('"' + g.title + '" guardada nas suas skins salvas.'); }
           else library.shift();
         }),
@@ -1340,7 +1445,7 @@
         })
       );
 
-      card.append(open, name, tools);
+      card.append(open, name, g.badge, tools);
       galGrid.appendChild(card);
     });
   }
@@ -1610,6 +1715,43 @@
     if (hit) pickPixel(hit.px, hit.py, keepTool);
   }
 
+  const scope = document.getElementById('replaceScope');
+  function explainReplacement() {
+    document.getElementById('replaceHelp').textContent =
+      'Escolha a nova cor e clique na antiga. ' + (scope.value === 'skin'
+        ? 'Inclui a base, a externa e as partes ocultas.'
+        : 'Respeita as partes visíveis e a camada selecionada.');
+  }
+  scope.addEventListener('change', explainReplacement);
+  explainReplacement();
+
+  function replaceAt(hit) {
+    if (!hit) return;
+    const image = ctx.getImageData(0, 0, TEX, TEX);
+    const data = image.data;
+    const offset = 4 * (hit.py * TEX + hit.px);
+    if (!data[offset + 3]) return flash('Escolha um pixel com cor na skin ativa.');
+    const [r, g, b] = data.slice(offset, offset + 3);
+    const rgb = color.slice(1).match(/../g).map(v => parseInt(v, 16));
+    if (r === rgb[0] && g === rgb[1] && b === rgb[2]) return flash('Escolha uma cor diferente.');
+    const faces = getFaceMap();
+    let count = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      const f = faces[i / 4];
+      if (!f || (scope.value === 'editable' && !canPaint(f.mesh))) continue;
+      if (data[i + 3] && data[i] === r && data[i + 1] === g && data[i + 2] === b) {
+        data.set(rgb, i);
+        count++;
+      }
+    }
+    if (!count) return;
+    pushUndo();
+    ctx.putImageData(image, 0, 0);
+    refreshTexture();
+    addRecent(color);
+    flash(count + (count === 1 ? ' pixel alterado.' : ' pixels alterados.') + ' Ctrl+Z para desfazer.');
+  }
+
   // Balde: preenche a área contínua de mesma cor, dentro da face onde você clicou
   function floodFill(hit) {
     const [rx, ry, rw, rh] = hit.face.rect;
@@ -1682,6 +1824,7 @@
       flash('Tudo está oculto. Ligue uma camada ou parte do corpo para pintar.');
       return;
     }
+    if (tool === 'replace') return replaceAt(hitTest(e.clientX, e.clientY));
     if (tool === 'fill') {
       const fillHit = hitTest(e.clientX, e.clientY);
       if (fillHit) floodFill(fillHit);
@@ -1803,7 +1946,7 @@
 
   // Baixa a textura em 64x64 reais, com transparência
   document.getElementById('downloadBtn').addEventListener('click', () => {
-    skinCanvas.toBlob(blob => {
+    pngCanvas().toBlob(blob => {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -1813,6 +1956,62 @@
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     }, 'image/png');
+  });
+
+  // Ícones vetoriais da barra de ferramentas.
+  const glyphs = {
+    paint: 'M9 13 18 3Q21 1 22 4L12 16ZM9 13Q4 12 4 17Q4 20 2 21Q13 22 12 16Z',
+    erase: 'M3 14 14 3Q15 2 16 3L21 8Q22 9 21 10L11 20H7L3 16Q2 15 3 14ZM8 9 16 15M11 20H22',
+    fill: 'M3 12 12 3 21 12 12 21ZM4 12H20M6 2 12 9M21 16Q17 21 21 21Q24 21 21 16Z',
+    pick: 'M14 7 18 3Q21 1 22 5L17 10M11 5 19 13M12 7 4 15 3 21 9 19 17 11M6 14H13',
+    orbit: 'M20.5 10A8.6 8.6 0 1 0 20 16M20.5 4V10H14.5',
+    replace: 'M3 7H20L16 3M21 17H4L8 21M4 11H10V14H4ZM14 10H20V13H14Z',
+    mirror: 'M12 2V5M12 9V15M12 19V22M8 5 2 18H8ZM16 5 22 18H16Z',
+    undoBtn: 'M9 4 3 10 9 16M4 10H14Q21 10 21 19',
+    redoBtn: 'M15 4 21 10 15 16M20 10H10Q3 10 3 19'
+  };
+  document.querySelectorAll('.tools button, #mirror, #undoBtn, #redoBtn').forEach(b => {
+    const key = b.dataset.tool || b.id;
+    const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS(svg.namespaceURI, 'path');
+    path.setAttribute('d', glyphs[key]);
+    svg.append(path);
+    b.prepend(svg);
+  });
+
+  const fullBtn = document.getElementById('fullBtn');
+  function syncFull() {
+    const active = !!document.fullscreenElement || document.body.classList.contains('expanded');
+    const label = active ? 'Sair da tela cheia' : 'Tela cheia';
+    fullBtn.setAttribute('aria-pressed', String(active));
+    fullBtn.setAttribute('aria-label', label);
+    fullBtn.title = label + ' (F)';
+    fullBtn.querySelector('span').textContent = active ? 'Sair' : label;
+    fullBtn.querySelector('path').setAttribute('d', active
+      ? 'M4 9H9V4M15 4V9H20M4 15H9V20M15 20V15H20'
+      : 'M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5');
+    requestAnimationFrame(resize);
+  }
+  async function toggleFullscreen() {
+    if (document.fullscreenElement) {
+      await document.exitFullscreen();
+    } else if (document.body.classList.contains('expanded')) {
+      document.body.classList.remove('expanded');
+    } else {
+      try { await document.documentElement.requestFullscreen(); }
+      catch {
+        document.body.classList.add('expanded');
+        flash('Tela cheia indisponível neste navegador. Área de edição ampliada.');
+      }
+    }
+    syncFull();
+  }
+  fullBtn.addEventListener('click', toggleFullscreen);
+  document.addEventListener('fullscreenchange', syncFull);
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && document.body.classList.contains('expanded')) toggleFullscreen();
   });
 
   /* ---------- Atalhos ---------- */
@@ -1831,6 +2030,8 @@
     }
     if (['0', '1', '2'].includes(k)) chooseTarget(['auto', 'base', 'outer'][Number(k)]);
     else if (k === 'm' && !e.repeat) toggleMirror();
+    else if (k === 'x') setTool('replace');
+    else if (k === 'f' && !e.repeat) toggleFullscreen();
     else if (k === 'b') setTool('paint');
     else if (k === 'e') setTool('erase');
     else if (k === 'g') setTool('fill');
@@ -2036,6 +2237,105 @@
     maskDirty = false;
   }
 
+  // Faixa entre as faces superiores da cabeça e do chapéu, nos dois modelos.
+  // A assinatura pertence à exportação e nunca entra na textura do modelo.
+  const markMode = document.getElementById('markMode');
+  const markIcon = document.getElementById('markIcon');
+  const markColors = { mint: '#5eead4', white: '#f4f4f3', ink: '#111111' };
+  const logo = [
+    '..###......',
+    '.#..#.#...#',
+    '#...#..#.#.',
+    '#####...#..',
+    '#...#..#.#.',
+    '#####.#...#',
+    '.#..#.#####',
+    '..###..###.'
+  ];
+  const markWidth = logo[0].length;
+  const markHeight = logo.length;
+  const markPixels = [];
+  logo.forEach((row,y) => [...row].forEach((pixel,x) => {
+    if (pixel === '#') markPixels.push([x,y]);
+  }));
+  const markStamps = {};
+  for (const [key, shade] of Object.entries(markColors)) {
+    const stamp = document.createElement('canvas');
+    stamp.width = markWidth;
+    stamp.height = markHeight;
+    const brush = stamp.getContext('2d');
+    brush.fillStyle = shade;
+    for (const [x,y] of markPixels) brush.fillRect(x,y,1,1);
+    markStamps[key] = stamp;
+  }
+
+  function refreshMarkIcon() {
+    const icon = markIcon.getContext('2d');
+    icon.clearRect(0,0,markWidth,markHeight);
+    icon.drawImage(markStamps[markMode.value] || markStamps.white,0,0);
+    markIcon.classList.toggle('light',markMode.value === 'ink');
+    markIcon.classList.toggle('inactive',markMode.value === 'off');
+    invalidate2D();
+  }
+  if (['mint','ink','white','off'].includes(ui.mark)) markMode.value = ui.mark;
+  markMode.onchange = () => {
+    ui.mark = markMode.value;
+    saveUI();
+    refreshMarkIcon();
+  };
+  refreshMarkIcon();
+
+  function markPosition() {
+    const pixels = compCtx.getImageData(24,0,16,8).data;
+    const map = getFaceMap();
+    let free = null;
+    for (const left of [26,27,25,28,24,29]) {
+      if (markPixels.some(([x,y]) => map[y*TEX+left+x])) continue;
+      const offsets = markPixels.map(([x,y]) => (16*y+left-24+x)*4);
+      if (free === null && offsets.every(i => !pixels[i+3])) free = left;
+      // Reconhece apenas uma assinatura completa do editor ao reimportar.
+      for (const shade of Object.values(markColors)) {
+        const rgb = parseInt(shade.slice(1),16);
+        if (offsets.every(i => pixels[i+3]===255 &&
+          ((pixels[i]<<16) | (pixels[i+1]<<8) | pixels[i+2])===rgb)) {
+          return {left, existing:true};
+        }
+      }
+    }
+    return {left:free, existing:false};
+  }
+
+  function pngCanvas() {
+    const {left, existing} = markPosition();
+    const stamp = markStamps[markMode.value];
+    if (left === null) {
+      if (stamp) flash('Espaço da marca ocupado. PNG preservado sem adicionar a marca.');
+      return skinCanvas;
+    }
+    if (!stamp && !existing) return skinCanvas;
+    const out = document.createElement('canvas');
+    out.width = out.height = TEX;
+    const c = out.getContext('2d');
+    c.drawImage(skinCanvas,0,0);
+    if (stamp) c.drawImage(stamp,left,0);
+    else for (const [x,y] of markPixels) c.clearRect(left+x,y,1,1);
+    return out;
+  }
+
+  function previewMark() {
+    const {left,existing} = markPosition();
+    const stamp = markStamps[markMode.value];
+    if (left === null) return;
+    if (stamp) {
+      tctx.drawImage(stamp,left*TS,0,markWidth*TS,markHeight*TS);
+    } else if (existing) {
+      for (const [x,y] of markPixels) {
+        const a = (left+x)*TS, b = y*TS;
+        for (const source of [checkerCv,maskCv]) tctx.drawImage(source,a,b,TS,TS,a,b,TS,TS);
+      }
+    }
+  }
+
   function draw2D() {
     dirty2D = false;
     if (texPanel.hidden) return;
@@ -2045,6 +2345,7 @@
     tctx.drawImage(checkerCv, 0, 0);
     tctx.drawImage(skinCanvas, 0, 0, TEX_RES, TEX_RES);
     tctx.drawImage(maskCv, 0, 0);
+    previewMark();
     if (texGrid.checked) tctx.drawImage(gridCv, 0, 0);
     for (const rect of [hoverRect, reflectedRect]) {
       if (!rect) continue;
@@ -2104,6 +2405,7 @@
     if (!hit.mesh.visible) { flash('Essa parte ou camada está oculta. Ligue-a para pintar.'); return; }
 
     if (!canPaint(hit.mesh)) { flash('Selecione a camada correspondente ou use Auto.'); return; }
+    if (tool === 'replace') return replaceAt(hit);
     if (tool === 'fill') { floodFill(hit); showCursor(hit); return; }
 
     texCanvas.setPointerCapture(e.pointerId);
@@ -2361,12 +2663,121 @@
   let nickSkin = null;     // { name, canvas, slim, legacy }
   let nickToken = 0;       // ignora respostas de buscas antigas
 
+  // A prévia usa uma cena própria, sem alterar a skin em edição.
+  const nickViews = document.querySelectorAll('[data-view]');
+  const nickSave = document.getElementById('nickSave');
+  const nickClear = document.getElementById('nickClear');
+  const nickScene = new THREE.Scene();
+  const nickCam = new THREE.OrthographicCamera(-20.35,20.35,18.5,-18.5,0.1,160);
+  let nickRenderer, nickTexture, nickAngle = -0.49, nickDrag = null;
+  function turnNick(angle) {
+    if (!nickRenderer || !nickSkin) return;
+    nickAngle = angle;
+    const tilt = Math.abs(Math.sin(angle)) * 0.28;
+    nickCam.position.set(-60*Math.sin(angle),16+60*tilt,60*Math.cos(angle));
+    nickCam.lookAt(0,16,0);
+    nickRenderer.render(nickScene,nickCam);
+    nickViews.forEach(btn => btn.setAttribute('aria-pressed', String(Math.cos(angle-Number(btn.dataset.view)) > 0.9999)));
+  }
+
+  function previewNick() {
+    const {canvas,slim} = nickSkin;
+    const face = document.getElementById('nickFace').getContext('2d');
+    face.clearRect(0,0,8,8);
+    for (const x of [8,40]) face.drawImage(canvas,x,8,8,8,0,0,8,8);
+    if (!nickRenderer) {
+      try {
+        nickRenderer = new THREE.WebGLRenderer({canvas:nickFigure,alpha:true,antialias:true,preserveDrawingBuffer:true});
+        nickRenderer.setSize(550,500,false);
+      } catch {
+        nickFigure.parentElement.classList.add('flat');
+        drawFigure(nickFigure,canvas,slim);
+        return;
+      }
+    }
+    nickScene.children.slice().forEach(mesh => {
+      nickScene.remove(mesh);
+      mesh.geometry.dispose();
+      mesh.material.dispose();
+    });
+    if (nickTexture) nickTexture.dispose();
+    nickTexture = new THREE.CanvasTexture(canvas);
+    nickTexture.magFilter = nickTexture.minFilter = THREE.NearestFilter;
+    nickTexture.generateMipmaps = false;
+    PARTS.forEach(original => {
+      const part = {...original, pos:original.pos.slice()};
+      if (part.arm) {
+        part.w = slim ? 3 : 4;
+        part.pos[0] = Math.sign(part.pos[0]) * (4 + part.w/2);
+      }
+      for (const key of ['base','outer']) {
+        const [u,v] = part[key];
+        const {geo} = buildBox(part,u,v,key==='outer' ? part.grow : 0);
+        const material = new THREE.MeshBasicMaterial({map:nickTexture,vertexColors:true,transparent:true,alphaTest:0.01});
+        const mesh = new THREE.Mesh(geo,material);
+        mesh.position.set(...part.pos);
+        mesh.renderOrder = key==='outer' ? 1 : 0;
+        nickScene.add(mesh);
+      }
+    });
+    turnNick(-0.49);
+  }
+  nickViews.forEach(btn => btn.onclick = () => turnNick(Number(btn.dataset.view)));
+  document.querySelector('.turn-prev').onclick = () => turnNick(nickAngle-Math.PI/4);
+  document.querySelector('.turn-next').onclick = () => turnNick(nickAngle+Math.PI/4);
+  nickFigure.onpointerdown = e => {
+    if (e.button !== 0 || !nickRenderer) return;
+    nickFigure.setPointerCapture(e.pointerId);
+    nickDrag = {x:e.clientX,angle:nickAngle};
+  };
+  nickFigure.onpointermove = e => {
+    if (nickDrag && nickFigure.hasPointerCapture(e.pointerId)) turnNick(nickDrag.angle + (e.clientX-nickDrag.x)*0.024);
+  };
+  nickFigure.onlostpointercapture = () => { nickDrag = null; };
+  nickFigure.title = 'Arraste para girar';
+  function updateSavedNick() {
+    if (!nickSkin) return;
+    const id = 'nick:'+nickSkin.name.toLowerCase();
+    const saved = library.some(entry => (entry.id === id || entry.id.startsWith(id+':')) && entry.data === nickSkin.data);
+    nickSave.disabled = saved;
+    nickSave.querySelector('span').textContent = saved ? 'Salva' : 'Salvar';
+    nickSave.title = saved ? 'Já está nas suas skins' : 'Guardar nas minhas skins';
+  }
+  document.getElementById('nickCopy').onclick = async () => {
+    if (!nickSkin) return;
+    try {
+      await navigator.clipboard.writeText(nickSkin.name);
+      nickStatus('Copiado para a área de transferência.');
+    } catch {
+      nickInput.focus();
+      nickInput.select();
+      nickStatus('Use Ctrl+C para copiar o texto selecionado.');
+    }
+  };
+  document.getElementById('nickForget').onclick = () => {
+    nickHist = [];
+    try { localStorage.removeItem(NICK_KEY); } catch {}
+    renderNickHistory();
+  };
+  function resetNick() {
+    nickToken++;
+    nickSkin = null;
+    nickResult.hidden = true;
+    nickBtn.disabled = false;
+    nickClear.hidden = !nickInput.value;
+    nickInput.removeAttribute('aria-invalid');
+    nickStatus('');
+  }
+  nickClear.onclick = () => { nickInput.value = ''; resetNick(); nickInput.focus(); };
+  nickInput.addEventListener('input',resetNick);
+
   function nickStatus(text) {
     nickMsg.textContent = text;
     nickMsg.hidden = !text;
   }
 
   function renderNickHistory() {
+    document.getElementById('nickRecent').hidden = !nickHist.length;
     nickHistory.textContent = '';
     nickHist.forEach(n => {
       const b = document.createElement('button');
@@ -2389,8 +2800,9 @@
     return new Promise((resolve, reject) => {
       const img = new Image();
       img.crossOrigin = 'anonymous';
-      img.onload = () => resolve(img);
-      img.onerror = () => reject(new Error('cors'));
+      const timeout = setTimeout(() => { img.src = ''; reject(new Error('timeout')); },8000);
+      img.onload = () => { clearTimeout(timeout); resolve(img); };
+      img.onerror = () => { clearTimeout(timeout); reject(new Error('cors')); };
       img.src = url;
     });
   }
@@ -2411,17 +2823,12 @@
     }
   }
 
-  // Skin "slim" não usa as 2 últimas colunas do braço (x 54 e 55)
-  function detectSlim(cx) {
-    const d = cx.getImageData(54, 20, 2, 12).data;
-    for (let i = 3; i < d.length; i += 4) if (d[i] !== 0) return false;
-    return true;
-  }
-
   async function searchNick() {
     const raw = nickInput.value.trim();
+    resetNick();
     nickResult.hidden = true;
     if (!NICK_RE.test(raw)) {
+      nickInput.setAttribute('aria-invalid','true');
       nickStatus('Nick inválido. Use de 3 a 16 letras, números ou _ (ou um UUID).');
       return;
     }
@@ -2443,10 +2850,11 @@
       if (legacy) convertLegacy(cx, img); else cx.drawImage(img, 0, 0);
 
       const slim = !legacy && detectSlim(cx);
-      nickSkin = { name: raw, canvas: c, slim, legacy };
-      drawFigure(nickFigure, c);
+      nickSkin = { name: raw, canvas: c, slim, legacy, data:c.toDataURL('image/png') };
+      previewNick();
+      updateSavedNick();
       nickName.textContent = raw;
-      nickModel.textContent = 'Modelo ' + (slim ? 'Slim' : 'Clássico') + (legacy ? ' · skin antiga (64 × 32) convertida' : '');
+      nickModel.textContent = (slim ? 'Slim' : 'Clássico') + (legacy ? ' · 64 × 32 convertida' : ' · 64 × 64 px');
       nickResult.hidden = false;
       nickStatus('');
       rememberNick(raw);
@@ -2479,6 +2887,9 @@
     const sk = createSkin(nickSkin.name.slice(0, 24));
     sk.ctx.drawImage(nickSkin.canvas, 0, 0);
     insertSkin(sk);
+    showTab('paint');
+    document.querySelector('.tab-panes').scrollTop = 0;
+    if (window.innerWidth <= 1150) stage.scrollIntoView({block:'start'});
     if (nickSkin.slim !== isSlim) {
       setModel(nickSkin.slim);
       flash('Skin de ' + nickSkin.name + ' aberta. Modelo trocado para ' + (nickSkin.slim ? 'Slim' : 'Clássico') + '.');
@@ -2490,15 +2901,16 @@
   document.getElementById('nickSave').addEventListener('click', () => {
     if (!nickSkin) return;
     const id = 'nick:' + nickSkin.name.toLowerCase();
-    if (library.some(e => e.id === id)) { flash('A skin de ' + nickSkin.name + ' já está nas suas skins salvas.'); return; }
+    if (nickSave.disabled) return;
     if (library.length >= MAX_LIB) { flash('Limite de ' + MAX_LIB + ' skins salvas atingido.'); return; }
-    library.unshift({ id, name: nickSkin.name.slice(0, 24), fav: false, ts: Date.now(), data: nickSkin.canvas.toDataURL('image/png') });
+    const unique = library.some(e => e.id === id) ? id + ':' + Date.now() : id;
+    library.unshift({ id:unique, slim:nickSkin.slim, name:nickSkin.name.slice(0,24), fav:false, ts:Date.now(), data:nickSkin.data });
     if (persistLibrary()) { renderLibrary(); flash('Skin de ' + nickSkin.name + ' guardada nas suas skins salvas.'); }
     else library.shift();
   });
 
   document.getElementById('nickDl').addEventListener('click', () => {
-    if (nickSkin) downloadDataUrl(nickSkin.canvas.toDataURL('image/png'), slug(nickSkin.name) + '.png');
+    if (nickSkin) downloadDataUrl(nickSkin.data, slug(nickSkin.name) + '.png');
   });
 
   renderNickHistory();
@@ -2516,6 +2928,7 @@
       document.getElementById('pane-' + b.dataset.tab).hidden = !on;
       if (on && focus) b.focus();
     });
+    document.querySelector('.tab-panes').scrollTop = 0;
     ui.tab = name;
     saveUI();
   }
@@ -2528,6 +2941,32 @@
       const n = (i + (e.key === 'ArrowRight' ? 1 : -1) + tabButtons.length) % tabButtons.length;
       showTab(tabButtons[n].dataset.tab, true);
     });
+  });
+
+  // Guarda cada painel recolhido sem remover seus campos ou eventos.
+  ui.folded = ui.folded || {};
+  document.querySelectorAll('.pane > .panel').forEach((panel, i) => {
+    const heading = panel.querySelector('h2');
+    const label = heading.textContent.trim();
+    const control = document.createElement('button');
+    control.textContent = label;
+    const content = document.createElement('div');
+    content.id = 'panelContent' + i;
+    while (heading.nextSibling) content.append(heading.nextSibling);
+    panel.append(content);
+    heading.replaceChildren(control);
+    control.setAttribute('aria-controls', content.id);
+    function renderFold() {
+      content.hidden = !!ui.folded[label];
+      control.setAttribute('aria-expanded', String(!content.hidden));
+      panel.classList.toggle('folded', content.hidden);
+    }
+    control.addEventListener('click', () => {
+      ui.folded[label] = !content.hidden;
+      renderFold();
+      saveUI();
+    });
+    renderFold();
   });
 
   showTab(tabButtons.some(b => b.dataset.tab === ui.tab) ? ui.tab : 'paint');
