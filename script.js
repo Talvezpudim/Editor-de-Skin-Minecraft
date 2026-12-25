@@ -26,6 +26,12 @@
   stage.prepend(renderer.domElement);
   const dom = renderer.domElement;
 
+  // No celular o navegador pode soltar o 3D ao trocar de app: redesenha quando voltar
+  dom.addEventListener('webglcontextrestored', () => { texture.needsUpdate = true; invalidate(); });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) { invalidate(); invalidate2D(); }
+  });
+
   /* ============================================================
      Textura da skin (64x64) — é nela que a pintura acontece
      ============================================================ */
@@ -263,6 +269,14 @@
      Estado do editor
      ============================================================ */
   let color = '#4f9dff';
+
+  // Lembra as últimas escolhas (ferramenta, cor, pincel...) entre uma visita e outra
+  let uiReady = false;
+  function remember(key, value) {
+    if (!uiReady) return;
+    ui[key] = value;
+    saveUI();
+  }
   let tool = 'paint';
   let spaceDown = false;
   let brushSize = 1;
@@ -445,6 +459,7 @@
     hexInput.value = color;
     markTone();
     hexInput.removeAttribute('aria-invalid');
+    remember('color', color);
   }
 
   colorPicker.style.backgroundColor = color;
@@ -472,6 +487,7 @@
 
   function setTool(t) {
     tool = t;
+    if (t !== 'orbit') remember('tool', t);
     document.getElementById('replaceOptions').hidden = t !== 'replace';
     document.querySelector('.brush-options').hidden = t === 'replace';
     toolButtons.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.tool === t)));
@@ -498,6 +514,7 @@
   function chooseTarget(name) {
     if (mode === 'paint' || tex2dMode) return;
     paintTarget = name;
+    remember('target', name);
     targetButtons.forEach(btn => btn.setAttribute('aria-pressed', String(btn.dataset.target === name)));
     if (name !== 'auto') setLayerVisible(name, true);
     else applyVisibility();
@@ -1051,7 +1068,7 @@
   });
 
   document.addEventListener('paste', e => {
-    if (e.target.matches('input[type="text"], input[type="search"], select')) return;
+    if (e.target instanceof Element && e.target.matches('input[type="text"], input[type="search"], select')) return;
     const files = e.clipboardData && e.clipboardData.files;
     if (files && files.length) { e.preventDefault(); importFiles(files); }
   });
@@ -1546,6 +1563,7 @@
   function toggleMirror() {
     if (mode || tex2dMode) return;
     mirror = !mirror;
+    remember('mirror', mirror);
     mirrorButton.setAttribute('aria-pressed', String(mirror));
     hideCursor();
     flash(mirror ? 'Espelho ligado para o pincel e a borracha.' : 'Espelho desligado.');
@@ -1779,11 +1797,42 @@
   }
 
   /* ---------- Eventos do mouse/toque ---------- */
+  // Dois dedos: pinça dá zoom e arrastar gira o boneco. Um dedo continua pintando.
+  const touches = new Map();
+  let gesture = null;
+  let gestureLock = false;     // depois do gesto, ignora o dedo que sobrou até ele sair
+
+  function gestureState() {
+    const [a, b] = [...touches.values()];
+    return { dist: Math.hypot(a.x - b.x, a.y - b.y) || 1, cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 };
+  }
+
+  function startGesture() {
+    mode = 'gesture';          // encerra qualquer pincelada em andamento
+    hideCursor();
+    touches.forEach((_, id) => { try { dom.setPointerCapture(id); } catch (err) { /* ignora */ } });
+    gesture = gestureState();
+  }
+
+  function moveGesture() {
+    const g = gestureState();
+    zoom(gesture.dist / g.dist);
+    orbit.theta -= (g.cx - gesture.cx) * 0.008;
+    orbit.phi = clamp(orbit.phi - (g.cy - gesture.cy) * 0.008, 0.08, Math.PI - 0.08);
+    gesture = g;
+    updateCamera();
+  }
+
   dom.addEventListener('contextmenu', e => e.preventDefault());
   // evita o "autoscroll" do navegador ao apertar o botão do meio
   dom.addEventListener('mousedown', e => { if (e.button === 1) e.preventDefault(); });
 
   dom.addEventListener('pointerdown', e => {
+    if (e.pointerType === 'touch') {
+      touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (touches.size >= 2) { startGesture(); return; }
+      if (gestureLock) return;
+    }
     // botão do meio (roda): conta-gotas, em qualquer ferramenta
     if (e.button === 1) {
       pickColorAt(e.clientX, e.clientY, true);
@@ -1830,6 +1879,11 @@
   });
 
   dom.addEventListener('pointermove', e => {
+    if (e.pointerType === 'touch' && touches.has(e.pointerId)) {
+      touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (mode === 'gesture') { moveGesture(); return; }
+      if (gestureLock) return;
+    }
     if (mode === 'orbit') {
       orbit.theta -= (e.clientX - lastX) * 0.008;
       orbit.phi = clamp(orbit.phi - (e.clientY - lastY) * 0.008, 0.08, Math.PI - 0.08);
@@ -1846,6 +1900,15 @@
   });
 
   function endPointer(e) {
+    if (e.pointerType === 'touch') {
+      touches.delete(e.pointerId);
+      if (mode === 'gesture') {
+        if (touches.size >= 2) { gesture = gestureState(); return; }
+        gestureLock = touches.size > 0;
+      } else if (!touches.size) {
+        gestureLock = false;
+      }
+    }
     mode = null;
     if (dom.hasPointerCapture(e.pointerId)) dom.releasePointerCapture(e.pointerId);
     updateCursorStyle();
@@ -1910,6 +1973,7 @@
   const sizeButtons = document.querySelectorAll('.bsize');
   function setBrushSize(n) {
     brushSize = clamp(n, 1, 3);
+    remember('brush', brushSize);
     sizeButtons.forEach(b => b.setAttribute('aria-pressed', String(+b.dataset.size === brushSize)));
     hideCursor();
   }
@@ -2042,7 +2106,7 @@
 
   /* ---------- Atalhos ---------- */
   document.addEventListener('keydown', e => {
-    if (e.target.matches('input[type="text"], input[type="search"], select')) return;
+    if (e.target instanceof Element && e.target.matches('input[type="text"], input[type="search"], select')) return;
     const k = e.key.toLowerCase();
 
     if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
@@ -3210,6 +3274,14 @@
   });
 
   showTab(tabButtons.some(b => b.dataset.tab === ui.tab) ? ui.tab : 'paint');
+
+  // Volta para a ferramenta, a cor e o pincel da última vez
+  if (/^#[0-9a-f]{6}$/i.test(ui.color)) setColor(ui.color);
+  if (['paint', 'erase', 'fill', 'pick', 'replace'].includes(ui.tool)) setTool(ui.tool);
+  if (ui.brush >= 1 && ui.brush <= 3) setBrushSize(ui.brush);
+  if (['auto', 'base', 'outer'].includes(ui.target)) chooseTarget(ui.target);
+  if (ui.mirror === true) { mirror = true; mirrorButton.setAttribute('aria-pressed', 'true'); }
+  uiReady = true;
 
   /* ============================================================
      Inicialização
