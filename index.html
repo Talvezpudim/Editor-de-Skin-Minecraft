@@ -7,7 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=19">
+<link rel="stylesheet" href="style.css?v=22">
 </head>
 <body>
 
@@ -167,6 +167,7 @@
         <button id="colorPicker" class="color-picker" aria-haspopup="dialog" aria-label="Escolher cor" title="Abrir seletor de cores"></button>
         <input type="text" id="hexInput" class="hex" value="#4f9dff" maxlength="7" spellcheck="false" aria-label="Código hexadecimal da cor">
       </div>
+      <button class="btn studio-trigger" id="adjustBtn"><svg viewBox="0 0 24 24"><path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="9" cy="18" r="2"/></svg>Ajustar cores da skin</button>
       <div class="tone-header">
         <span>Paleta</span>
         <div role="group" aria-label="Estilo da paleta">
@@ -227,7 +228,17 @@
 
     <div class="panel">
       <h2>Pose e imagem</h2>
+      <button class="btn studio-trigger" id="avatarBtn"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M5 19v-3h14v3M8 6h8v8H8z"/></svg>Criar avatar · Discord e YouTube</button>
       <div class="pose-grid" id="poseGrid" role="group" aria-label="Pose do boneco"></div>
+      <div id="poseEditor" hidden>
+        <label class="image-field">Parte<select id="jointChoice"></select></label>
+        <div class="studio-sliders">
+          <label>Inclinar<input type="range" min="-180" max="180"><output></output></label>
+          <label>Girar<input type="range" min="-180" max="180"><output></output></label>
+          <label>Lateral<input type="range" min="-180" max="180"><output></output></label>
+        </div>
+        <div class="switches"><button class="btn" id="resetJoint">Zerar parte</button><button class="btn" id="resetPose">Zerar pose</button></div>
+      </div>
       <div class="pose-actions">
         <button class="btn" id="posePause" type="button">Pausar animação</button>
         <button class="btn btn-primary" id="shotBtn" type="button">Salvar imagem do boneco</button>
@@ -331,11 +342,76 @@
           <option value="off">Sem marca</option>
         </select>
       </label>
-      <button class="btn btn-primary" id="downloadBtn">Baixar PNG</button>
+      <div class="export-buttons">
+        <button class="btn btn-primary" id="downloadBtn">Baixar PNG</button>
+        <button class="btn" id="paperBtn" aria-haspopup="dialog" title="Ver molde para imprimir em A4">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5"/></svg>Papercraft
+        </button>
+      </div>
     </div>
   </aside>
 </main>
 
+<dialog id="paperDialog" aria-labelledby="paperTitle">
+  <div class="studio-top">
+    <h2 id="paperTitle">Papercraft</h2>
+    <button id="paperClose" aria-label="Fechar prévia">×</button>
+  </div>
+  <div id="paperSheet">
+    <canvas id="paperPreview" width="1260" height="1782" aria-label="Molde A4 com as seis peças da skin e abas para colar"></canvas>
+  </div>
+  <button class="btn btn-primary" id="paperDownload">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>Baixar PDF
+  </button>
+</dialog>
+<dialog id="imageStudio" aria-labelledby="imageTitle">
+  <div class="studio-top"><h2 id="imageTitle">Criar avatar</h2><button id="imageClose" aria-label="Fechar">×</button></div>
+  <div class="image-body">
+    <div class="image-frame">
+      <canvas id="imagePreview" width="512" height="512" aria-label="Prévia do resultado"></canvas>
+    </div>
+    <div class="image-controls">
+      <div id="avatarTools">
+        <p class="studio-help">Para Discord e YouTube. O círculo indica o corte da foto de perfil.</p>
+        <div class="switches">
+          <button class="btn seg" data-crop="face" aria-pressed="true">Cabeça</button>
+          <button class="btn seg" data-crop="bust" aria-pressed="false">Busto</button>
+        </div>
+        <label class="image-field">Fundo
+          <select id="avatarBg">
+            <option value="mint">Menta</option><option value="sun">Pôr do sol</option>
+            <option value="violet">Violeta</option><option value="solid">Cor sólida</option>
+            <option value="transparent">Transparente</option>
+          </select>
+          <input type="color" id="avatarSolid" value="#2562a1" aria-label="Cor de fundo" hidden>
+        </label>
+        <div class="studio-sliders">
+          <label>Ângulo<input id="avatarYaw" type="range" min="-180" max="180" value="25"><output></output></label>
+          <label>Zoom<input id="avatarZoom" type="range" min="65" max="145" value="100"><output></output></label>
+        </div>
+        <label class="toggle"><input type="checkbox" id="avatarGuide" checked>Mostrar corte circular</label>
+        <button id="saveAvatar" class="btn btn-primary">Baixar avatar · PNG 1024 × 1024</button>
+      </div>
+      <div id="adjustTools" hidden>
+        <p class="studio-help" id="adjustName"></p>
+        <div class="switches">
+          <button class="btn seg" data-compare="before" aria-pressed="false">Original</button>
+          <button class="btn seg" data-compare="after" aria-pressed="true">Resultado</button>
+        </div>
+        <div class="studio-sliders">
+          <label>Matiz<input id="adjustH" type="range" min="-180" max="180" value="0"><output></output></label>
+          <label>Saturação<input id="adjustS" type="range" min="-100" max="100" value="0"><output></output></label>
+          <label>Brilho<input id="adjustB" type="range" min="-100" max="100" value="0"><output></output></label>
+        </div>
+        <label class="image-field">Vista<select id="adjustView"><option value="0.48">3D</option><option value="0">Frente</option><option value="3.14159265">Costas</option></select></label>
+        <div class="switches">
+          <button class="btn" id="clearAdjust">Zerar</button>
+          <button class="btn btn-primary" id="applyAdjust">Aplicar</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</dialog>
 <dialog id="colorStudio" aria-labelledby="studioTitle">
   <div class="studio-top">
     <h2 id="studioTitle">Escolher cor</h2>
@@ -366,8 +442,9 @@
     <button id="studioApply" class="btn btn-primary">Aplicar cor</button>
   </div>
 </dialog>
-<script src="color.js?v=19"></script>
+<script src="color.js?v=22"></script>
 <script src="three.min.js"></script>
-<script src="script.js?v=19"></script>
+<script src="papercraft.js?v=22"></script>
+<script src="script.js?v=22"></script>
 </body>
 </html>

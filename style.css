@@ -1204,3 +1204,86 @@ body:has(#colorStudio[open]) { overflow: hidden; }
   line-height: 16px;
   margin-block: auto;
 }
+
+/* Poses, avatar e ajustes da textura */
+.studio-trigger {
+  width: 100%; margin: 12px 0 0; gap: 9px; color: var(--accent);
+  background: #183338; border: 1px solid #275557; font-size: 13px;
+}
+.studio-trigger:hover { border-color: var(--accent); }
+#avatarBtn { margin: 0 0 12px; }
+.pose-grid .btn { font-size: 13px; padding: 9px 3px; }
+.pose-grid [data-pose=custom] { grid-column: 1/-1; }
+#poseEditor { background: #121620; padding: 13px; margin-top: 10px; border-radius: 12px; }
+#poseEditor .btn { font-size: 12px; }
+#poseEditor .studio-sliders, #imageStudio .studio-sliders { margin: 13px 0; }
+:is(#poseEditor,#imageStudio) input[type=range] {
+  background: #48656d; cursor: pointer; height: 8px; accent-color: var(--accent);
+}
+:is(#poseEditor,#imageStudio) input[type=range]::-webkit-slider-thumb {
+  background: var(--accent); border: 2px solid #14282c;
+}
+#imageStudio #adjustH { background: linear-gradient(90deg,cyan,blue,magenta,red,yellow,lime,cyan); }
+#imageStudio #adjustB { background: linear-gradient(90deg,#000,white); }
+#imageStudio #adjustS { background: linear-gradient(90deg,#858585,#13e0d3); }
+#imageStudio {
+  margin: auto; background: #1a1e29; color: var(--text); color-scheme: dark;
+  border: 1px solid #404858; border-radius: 20px; width: min(760px,96vw);
+  max-width: 96vw; max-height: 94dvh; overscroll-behavior: contain; padding: 22px;
+  box-shadow: 0 24px 90px #0009;
+}
+#imageStudio::backdrop { background: #090c15bd; backdrop-filter: blur(4px); }
+#imageClose { border: none; border-radius: 10px; background: #2c3341; font: 22px system-ui; cursor: pointer; width: 34px; height: 34px; }
+.image-body { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; align-items: center; margin-top: 18px; }
+.image-frame {
+  overflow: hidden; border-radius: 15px; position: relative;
+  background: conic-gradient(#232836 25%,#1a1e29 0 50%,#232836 0 75%,#1a1e29 0) 0 0/20px 20px;
+}
+#imagePreview { width: 100%; height: auto; display: block; }
+.image-frame.show-guide::after {
+  content: ''; position: absolute; inset: 0; border: 1px dashed #fffc; border-radius: 50%;
+  box-shadow: 0 0 0 180px #070b17a8; pointer-events: none;
+}
+.studio-help { margin: 0 0 15px; color: #b9c4d9; font-size: 13px; overflow-wrap: anywhere; }
+.switches { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.switches .btn { font-size: 13px; padding: 10px 6px; }
+.image-field { display: flex; align-items: center; gap: 10px; font-size: 13px; color: #ced8ec; }
+#imageStudio .image-field { margin: 15px 0; }
+.image-field select {
+  flex: 1; background: #262b39; font: inherit; color: var(--text);
+  border: 1px solid #3c465e; padding: 9px; border-radius: 9px; min-width: 0;
+}
+#avatarSolid { padding: 0; height: 36px; width: 40px; cursor: pointer; border: 0; }
+#saveAvatar { margin-top: 15px; font-size: 14px; }
+#imageStudio .toggle { color: #bac5d8; font-size: 13px; }
+@media(max-width: 700px) {
+  #imageStudio { padding: 14px; }
+  .image-body { grid-template-columns: minmax(0,1fr); gap: 12px; margin-top: 10px; }
+  .image-frame { width: min(100%,34dvh); margin: auto; }
+  #imageStudio .studio-help { font-size: 12px; margin-bottom: 10px; }
+}
+
+.export-buttons { display: grid; grid-template-columns: 0.83fr 1.17fr; gap: 8px; }
+.export-buttons .btn { padding: 12px 4px; font-size: 13px; }
+#paperBtn { gap: 7px; border-color: #38706c; color: var(--accent); }
+#paperBtn:hover { background: #183c3c; border-color: var(--accent); }
+@media (max-width: 365px) {
+  #paperBtn svg { display: none; }
+  .export-buttons .btn { font-size: 12px; }
+}
+
+#paperDialog {
+  width: min(94vw, 530px, max(330px, calc((96dvh - 154px) * 0.7071 + 36px)));
+  max-width: 96vw; max-height: 96dvh; padding: 16px; margin: auto;
+  color: var(--text); background: var(--panel); border: 1px solid #404858;
+  border-radius: 17px; box-shadow: 0 24px 90px #0009;
+}
+#paperDialog::backdrop { background: #080b14bd; backdrop-filter: blur(4px); }
+#paperClose {
+  width: 34px; height: 34px; background: #2c3341; border: 0;
+  border-radius: 9px; font: 22px system-ui; cursor: pointer;
+}
+#paperSheet { max-height: calc(96dvh - 150px); overflow: auto; border-radius: 7px; }
+#paperPreview { display: block; width: 100%; height: auto; }
+#paperDownload { gap: 8px; margin-top: 12px; }
+body:has(#paperDialog[open]) { overflow: hidden; }

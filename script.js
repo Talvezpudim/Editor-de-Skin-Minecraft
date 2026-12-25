@@ -192,29 +192,21 @@
   const meshesByPart = [];      // meshesByPart[i] = { base, outer }
   const model = new THREE.Group();
 
-  // Braços e pernas ficam dentro de um "pivô" na articulação, para poder mexer (poses).
-  // O pivô do braço fica 2 px abaixo do topo (o ombro); o da perna, no topo (o quadril).
-  const pivots = [];
+  // Articulações locais: pescoço e ombros ligados ao tronco, pernas ao quadril.
+  const pivots = PARTS.map(() => new THREE.Group());
+  model.add(pivots[1], pivots[4], pivots[5]);
+  pivots[1].add(pivots[0],pivots[2],pivots[3]);
 
   function placePart(i) {
     const p = PARTS[i];
-    const pivot = pivots[i];
-    ['base', 'outer'].forEach(layer => {
-      const mesh = meshesByPart[i][layer];
-      if (!pivot) mesh.position.set(p.pos[0], p.pos[1], p.pos[2]);
-      else mesh.position.set(0, -p.h / 2 + (p.arm ? 2 : 0), 0);
-    });
-    if (pivot) pivot.position.set(p.pos[0], p.pos[1] + p.h / 2 - (p.arm ? 2 : 0), p.pos[2]);
+    const y = i===0 ? 4 : i===1 ? 6 : p.arm ? -4 : -6;
+    pivots[i].position.set(p.pos[0], p.arm ? 10 : 12, 0);
+    for (const layer of ['base','outer']) meshesByPart[i][layer].position.set(0,y,0);
   }
 
   PARTS.forEach((part, i) => {
     meshesByPart[i] = {};
-    let parent = model;
-    if (i >= 2) {
-      parent = new THREE.Group();
-      model.add(parent);
-      pivots[i] = parent;
-    }
+    const parent = pivots[i];
     ['base', 'outer'].forEach(layer => {
       const [u, v] = part[layer];
       const grow = layer === 'outer' ? part.grow : 0;
@@ -1050,6 +1042,7 @@
     if (!dragDepth) dropOverlay.classList.remove('on');
   });
   window.addEventListener('drop', e => {
+    if (document.querySelector('dialog[open]')) { e.preventDefault(); return; }
     if (!hasFiles(e)) return;
     e.preventDefault();               // evita o navegador abrir a imagem
     dragDepth = 0;
@@ -1882,7 +1875,7 @@
     hideCursor();
     if (!focusPart.value) {
       orbit.target.set(0, 16, 0);
-      orbit.radius = DEFAULT_ORBIT.radius;
+      orbit.radius = aerial(pose) ? Math.max(80,69/camera.aspect) : DEFAULT_ORBIT.radius;
     } else {
       const i = Number(focusPart.value);
       const p = PARTS[i];
@@ -1899,12 +1892,16 @@
   /* ---------- Botões de câmera ---------- */
   document.getElementById('zoomIn').addEventListener('click', () => zoom(0.85));
   document.getElementById('zoomOut').addEventListener('click', () => zoom(1.18));
-  document.getElementById('resetCam').addEventListener('click', () => {
+  function centerPoseCamera() {
     focusPart.value = '';
-    orbit.target.set(0, 16, 0);
     Object.assign(orbit, DEFAULT_ORBIT);
-    updateCamera();
-  });
+    if (aerial(pose)) {
+      orbit.theta = 1.08;
+      orbit.phi = 1.23;
+    }
+    focusCamera();
+  }
+  document.getElementById('resetCam').addEventListener('click', centerPoseCamera);
 
   /* ---------- Ações da skin ---------- */
   document.getElementById('undoBtn').addEventListener('click', undo);
@@ -1942,6 +1939,35 @@
     const files = Array.from(fileInput.files);
     fileInput.value = '';
     if (files.length) importFiles(files);
+  });
+
+  const paperDialog = document.getElementById('paperDialog');
+  const paperPreview = document.getElementById('paperPreview');
+  const paperDownload = document.getElementById('paperDownload');
+  document.getElementById('paperClose').onclick = () => paperDialog.close();
+  paperDialog.addEventListener('keydown', e => e.stopPropagation());
+  paperDialog.addEventListener('close', () => { paperDownload.onclick = null; });
+
+  document.getElementById('paperBtn').addEventListener('click', () => {
+    const pieces = PARTS.map((p,i) => ({
+      label: i===1 ? 'Tronco' : p.label, w:p.w, h:p.h, d:p.d,
+      base: meshesByPart[i].base.userData.faces,
+      outer: meshesByPart[i].outer.userData.faces
+    }));
+    const filled = compCtx.getImageData(0,0,TEX,TEX).data;
+    if (!getFaceMap().some((face,i) => face && filled[4*i+3])) {
+      flash('Abra ou pinte uma skin antes de baixar o molde.');
+      return;
+    }
+    const name = activeSkin().name;
+    const pdf = createPapercraft(skinCanvas,pieces,isSlim,name,paperPreview);
+    paperDownload.onclick = () => {
+      const url = URL.createObjectURL(pdf);
+      downloadDataUrl(url,slug(name)+'-papercraft.pdf');
+      setTimeout(() => URL.revokeObjectURL(url),30000);
+    };
+    paperDialog.showModal();
+    document.getElementById('paperSheet').scrollTop = 0;
   });
 
   // Baixa a textura em 64x64 reais, com transparência
@@ -2461,71 +2487,108 @@
      Poses e animações
      ============================================================ */
   const POSES = {
-    idle:  { label: 'Parado' },
-    walk:  { label: 'Andando',  anim: true, speed: 5.2, amp: 0.62, bounce: 0.35 },
-    run:   { label: 'Correndo', anim: true, speed: 9.5, amp: 1.0,  bounce: 0.8, lean: 0.22 },
-    wave:  { label: 'Acenando', anim: true },
+    idle: { label: 'Parado' },
+    walk: { label: 'Andando', anim: true, speed: 5.2, amp: 0.62 },
+    run: { label: 'Correndo', anim: true, speed: 9.5, amp: 1 },
+    wave: { label: 'Acenando', anim: true },
+    crouch: { label: 'Agachar', anim: true },
+    swim: { label: 'Nadar', anim: true },
+    fly: { label: 'Voar', anim: true },
     tpose: { label: 'Braços abertos' },
-    sit:   { label: 'Sentado' }
+    sit: { label: 'Sentado' },
+    custom: { label: 'Personalizar pose' }
   };
-
-  // Ângulos de cada membro: [giro para frente/trás, giro para os lados]
-  function poseAt(name, t) {
-    const a = { armR: [0, 0], armL: [0, 0], legR: [0, 0], legL: [0, 0], y: 0, lean: 0 };
-    const P = POSES[name];
-    if (name === 'walk' || name === 'run') {
-      const s = Math.sin(t * P.speed);
-      a.legR[0] = s * P.amp;
-      a.legL[0] = -s * P.amp;
-      a.armR[0] = -s * P.amp * 0.9;
-      a.armL[0] = s * P.amp * 0.9;
-      a.y = Math.abs(Math.cos(t * P.speed)) * P.bounce;
-      a.lean = P.lean || 0;
-    } else if (name === 'wave') {
-      a.armR[1] = -(2.35 + Math.sin(t * 7) * 0.35);
-      a.armL[0] = Math.sin(t * 2) * 0.05;
-      a.armL[1] = 0.08;
-    } else if (name === 'tpose') {
-      a.armR[1] = -Math.PI / 2;
-      a.armL[1] = Math.PI / 2;
-      a.legR[1] = -0.12;
-      a.legL[1] = 0.12;
-    } else if (name === 'sit') {
-      a.legR = [-Math.PI / 2, -0.06];
-      a.legL = [-Math.PI / 2, 0.06];
-      a.armR[0] = -0.9;
-      a.armL[0] = -0.9;
-      a.y = -10;
-    }
-    return a;
+  const poseGrid = document.getElementById('poseGrid');
+  const posePauseBtn = document.getElementById('posePause');
+  const poseButtons = {};
+  const manual = document.getElementById('poseEditor');
+  const jointChoice = document.getElementById('jointChoice');
+  const jointRanges = [...manual.querySelectorAll('input[type=range]')];
+  const rad = Math.PI / 180;
+  const blankPose = () => PARTS.map(() => [0,0,0]);
+  let custom = blankPose();
+  if (Array.isArray(ui.joints) && ui.joints.length === 6 && ui.joints.every(row =>
+    Array.isArray(row) && row.length === 3 && row.every(v => Number.isFinite(v) && Math.abs(v)<=180))) {
+    custom = ui.joints;
   }
+  let pose = 'idle', posePaused = false, poseTime = 0, lastTick = performance.now();
+  const aerial = name => name === 'swim' || name === 'fly';
 
-  function applyPose(name, t) {
-    const a = poseAt(name, t);
-    pivots[2].rotation.set(a.armR[0], 0, a.armR[1]);
-    pivots[3].rotation.set(a.armL[0], 0, a.armL[1]);
-    pivots[4].rotation.set(a.legR[0], 0, a.legR[1]);
-    pivots[5].rotation.set(a.legL[0], 0, a.legL[1]);
-    model.position.y = a.y;
-    model.rotation.x = a.lean;
+  // O quadril é a origem do tronco. Ombros e pescoço acompanham a rotação dele.
+  function applyPose(name,t) {
+    const angles = name === 'custom' ? custom : blankPose();
+    const [head,body,right,left,legR,legL] = angles;
+    let dy = 0, pitch = 0, roll = 0, dz = 0;
+    const p = POSES[name];
+    if (name === 'walk' || name === 'run') {
+      const step = Math.sin(t*p.speed)*p.amp;
+      legR[0] = step/rad;
+      legL[0] = -legR[0];
+      right[0] = -legR[0]*0.9;
+      left[0] = -right[0];
+      body[0] = name === 'run' ? 13 : 3;
+      head[0] = -body[0]*0.72;
+      body[1] = step*7;
+      dy = 12*(Math.cos(step)-1)*0.38;
+    } else if (name === 'wave') {
+      right[2] = -139-20*Math.sin(t*7);
+      left[2] = 5;
+      head[2] = 6;
+    } else if (name === 'tpose') {
+      right[2] = -90; left[2] = 90;
+      legR[2] = -7; legL[2] = 7;
+    } else if (name === 'sit') {
+      legR[0] = legL[0] = -90;
+      right[0] = left[0] = -51;
+      dy = -10;
+    } else if (name === 'crouch') {
+      const phase = (1-Math.cos(t*3.3))/2;
+      const bend = phase*phase*(3-2*phase);
+      body[0] = 39*bend;
+      head[0] = -30*bend;
+      right[0] = left[0] = -49*bend;
+      right[2] = -9*bend; left[2] = 9*bend;
+      legR[0] = legL[0] = -28*bend;
+      dz = -12*Math.sin(28*rad*bend);
+      dy = 12*(Math.cos(28*rad*bend)-1)+2*Math.sin(28*rad*bend);
+    } else if (name === 'swim') {
+      const phase = t*3.5;
+      pitch = 86 + 3*Math.sin(phase*2);
+      roll = 14*Math.sin(phase);
+      head[0] = -34;
+      head[1] = -12*Math.sin(phase);
+      right[0] = phase/rad - 180;
+      left[0] = phase/rad;
+      right[2] = -12; left[2] = 12;
+      legR[0] = 16*Math.sin(phase*2);
+      legL[0] = -legR[0];
+      dy = 0.42*Math.sin(phase*2);
+    } else if (name === 'fly') {
+      pitch = 74 + 3*Math.sin(t*2);
+      roll = 8*Math.sin(t*1.45);
+      head[0] = -56;
+      left[0] = -165;
+      left[2] = 13;
+      right[0] = 15+5*Math.sin(t*2);
+      right[2] = -18;
+      legR[0] = 5+6*Math.sin(t*2);
+      legL[0] = -10+5*Math.cos(t*2);
+      dy = 1.1*Math.sin(t*2);
+    }
+    angles.forEach(([x,y,z],i) => pivots[i].rotation.set(x*rad,y*rad,z*rad,'YXZ'));
+    model.rotation.set(pitch*rad,0,roll*rad);
+    model.position.set(0,16+dy,dz).sub(new THREE.Vector3(0,16,0).applyQuaternion(model.quaternion));
+    if (groundMesh) groundMesh.visible = !aerial(name);
     model.updateMatrixWorld(true);
     followFocus();
     invalidate();
   }
 
-  let pose = 'idle';
-  let posePaused = false;
-  let poseTime = 0;
-  let lastTick = performance.now();
-
-  const poseGrid = document.getElementById('poseGrid');
-  const posePauseBtn = document.getElementById('posePause');
-  const poseButtons = {};
-
   Object.entries(POSES).forEach(([key, p]) => {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'btn seg';
+    b.dataset.pose = key;
     b.textContent = p.label;
     b.setAttribute('aria-pressed', String(key === pose));
     b.addEventListener('click', () => setPose(key));
@@ -2537,16 +2600,41 @@
     posePauseBtn.disabled = !POSES[pose].anim;
     posePauseBtn.textContent = posePaused ? 'Continuar animação' : 'Pausar animação';
   }
-
   function setPose(name) {
+    const changeView = aerial(name) !== aerial(pose);
     pose = name;
     posePaused = false;
     poseTime = 0;
-    Object.entries(poseButtons).forEach(([k, b]) => b.setAttribute('aria-pressed', String(k === name)));
+    manual.hidden = pose !== 'custom';
+    Object.entries(poseButtons).forEach(([k,b]) => b.setAttribute('aria-pressed',String(k === name)));
     updatePauseButton();
     hideCursor();
-    applyPose(name, 0);
+    if (changeView) centerPoseCamera();
+    applyPose(name,0);
   }
+
+  PARTS.forEach((part,i) => jointChoice.add(new Option(i===1 ? 'Tronco' : part.label,String(i))));
+  function syncJoint() {
+    jointRanges.forEach((input,i) => {
+      input.value = custom[jointChoice.value][i];
+      input.nextElementSibling.textContent = input.value+'°';
+    });
+  }
+  function changeJoint() {
+    syncJoint();
+    ui.joints = custom;
+    saveUI();
+    hideCursor();
+    applyPose('custom',0);
+  }
+  jointChoice.onchange = syncJoint;
+  jointRanges.forEach((input,i) => input.oninput = () => {
+    custom[jointChoice.value][i] = Number(input.value);
+    changeJoint();
+  });
+  document.getElementById('resetJoint').onclick = () => { custom[jointChoice.value] = [0,0,0]; changeJoint(); };
+  document.getElementById('resetPose').onclick = () => { custom = blankPose(); changeJoint(); };
+  syncJoint();
 
   function togglePause() {
     if (!POSES[pose].anim) { flash('Essa pose não tem animação.'); return; }
@@ -2556,21 +2644,173 @@
   }
   posePauseBtn.addEventListener('click', togglePause);
 
-  // Chamada a cada quadro. Durante uma pincelada o boneco fica parado para dar para pintar.
   function tickPose(now) {
-    const dt = clamp((now - lastTick) / 1000, 0, 0.05);
+    const dt = clamp((now-lastTick)/1000,0,0.05);
     lastTick = now;
-    if (!POSES[pose].anim || posePaused || mode === 'paint' || tex2dMode === 'paint') return;
+    if (!POSES[pose].anim || posePaused || mode === 'paint' || tex2dMode === 'paint' || document.querySelector('dialog[open]')) return;
     poseTime += dt;
-    applyPose(pose, poseTime);
+    applyPose(pose,poseTime);
   }
-
   updatePauseButton();
-  applyPose('idle', 0);
-
+  applyPose('idle',0);
   /* ============================================================
      Salvar imagem do boneco (render 3D em PNG)
      ============================================================ */
+  // Prévia isolada: não usa a câmera, a pose ou o histórico do editor.
+  const byId = id => document.getElementById(id);
+  const imageStudio = byId('imageStudio');
+  const picture = byId('imagePreview');
+  const draft = document.createElement('canvas');
+  draft.width = draft.height = TEX;
+  const draftCtx = draft.getContext('2d');
+  const pictureMap = new THREE.CanvasTexture(draft);
+  pictureMap.magFilter = pictureMap.minFilter = THREE.NearestFilter;
+  pictureMap.generateMipmaps = false;
+  const studioScene = new THREE.Scene();
+  const studioCam = new THREE.OrthographicCamera(-1,1,1,-1,0.1,200);
+  const studioMaterial = new THREE.MeshBasicMaterial({map:pictureMap,transparent:true,alphaTest:0.01,vertexColors:true});
+  let studioRenderer, avatarMode, originalData, targetSkin, showOriginal = false, crop = 'face';
+  const adjustInputs = ['adjustH','adjustS','adjustB'].map(byId);
+  const degrees = new Set(['adjustH','avatarYaw']);
+  const backgrounds = {
+    mint:['#74f5ce','#187987','#122348'],
+    sun:['#ffda84','#f17664','#8c2361'],
+    violet:['#e6abff','#8052dd','#261650']
+  };
+  function drawStudio(size = 512) {
+    const face = avatarMode && crop === 'face';
+    const yaw = avatarMode ? Number(byId('avatarYaw').value)*rad : Number(byId('adjustView').value);
+    const zoom = avatarMode ? Number(byId('avatarZoom').value)/100 : 1;
+    const half = (face ? 8 : avatarMode ? 9.8 : 18.8)/zoom;
+    const center = face ? 28 : avatarMode ? 24.6 : 16;
+    Object.assign(studioCam,{left:-half,right:half,top:half,bottom:-half});
+    studioCam.updateProjectionMatrix();
+    studioCam.position.set(65*Math.sin(yaw),center+Math.abs(Math.sin(yaw))*18,65*Math.cos(yaw));
+    studioCam.lookAt(0,center,0);
+    for (const mesh of studioScene.children) mesh.visible = !face || mesh.userData.part===0;
+    studioRenderer.setSize(size,size,false);
+    studioRenderer.render(studioScene,studioCam);
+    const canvas = size===512 ? picture : document.createElement('canvas');
+    canvas.width = canvas.height = size;
+    const c = canvas.getContext('2d');
+    const bg = byId('avatarBg').value;
+    if (avatarMode && bg !== 'transparent') {
+      if (bg === 'solid') c.fillStyle = byId('avatarSolid').value;
+      else {
+        const gradient = c.createLinearGradient(0,0,size*0.6,size);
+        backgrounds[bg].forEach((color,i) => gradient.addColorStop(i/2,color));
+        c.fillStyle = gradient;
+      }
+      c.fillRect(0,0,size,size);
+      c.shadowColor = '#0005';
+      c.shadowBlur = size*0.042;
+      c.shadowOffsetY = size*0.035;
+    }
+    c.drawImage(studioRenderer.domElement,0,0);
+    picture.parentElement.classList.toggle('show-guide',avatarMode && byId('avatarGuide').checked);
+    byId('avatarSolid').hidden = bg !== 'solid';
+    imageStudio.querySelectorAll('input[type=range]').forEach(el => {
+      el.nextElementSibling.textContent = el.value+(degrees.has(el.id) ? '°' : '%');
+    });
+    return canvas;
+  }
+
+  function adjustPreview() {
+    const [hue,sat,light] = adjustInputs.map(input=>Number(input.value));
+    const image = draftCtx.createImageData(TEX,TEX);
+    image.data.set(originalData.data);
+    const d = image.data;
+    const map = getFaceMap();
+    const temp = new THREE.Color(), hsl = {};
+    const changed = hue || sat || light;
+    if (changed && !showOriginal) {
+      for (let i=0;i<d.length;i+=4) {
+        if (!d[i+3] || !map[i/4]) continue;
+        temp.setRGB(d[i]/255,d[i+1]/255,d[i+2]/255).getHSL(hsl);
+        const l = light<0 ? hsl.l*(1+light/100) : hsl.l+(1-hsl.l)*light/100;
+        temp.setHSL(hsl.h+hue/360,clamp(hsl.s*(1+sat/100),0,1),l);
+        d[i]=Math.round(temp.r*255);
+        d[i+1]=Math.round(temp.g*255);
+        d[i+2]=Math.round(temp.b*255);
+      }
+    }
+    draftCtx.putImageData(image,0,0);
+    pictureMap.needsUpdate = true;
+    imageStudio.querySelectorAll('[data-compare]').forEach(b =>
+      b.setAttribute('aria-pressed',String(showOriginal === (b.dataset.compare==='before'))));
+    byId('applyAdjust').disabled = !changed || showOriginal;
+    drawStudio();
+  }
+
+  function openImageStudio(avatar) {
+    if (!studioRenderer) {
+      try { studioRenderer = new THREE.WebGLRenderer({alpha:true, antialias:true}); }
+      catch { flash('Não foi possível iniciar a prévia 3D.'); return; }
+    }
+    avatarMode = avatar;
+    byId('imageTitle').textContent = avatar ? 'Criar avatar' : 'Ajustar cores';
+    byId('avatarTools').hidden = !avatar;
+    byId('adjustTools').hidden = avatar;
+    studioScene.clear();
+    PARTS.forEach((part,i) => {
+      for (const layer of ['base','outer']) {
+        const mesh = new THREE.Mesh(meshesByPart[i][layer].geometry,studioMaterial);
+        mesh.userData.part = i;
+        mesh.position.set(...part.pos);
+        mesh.renderOrder = layer === 'base' ? 0 : 1;
+        studioScene.add(mesh);
+      }
+    });
+    hideCursor();
+    if (avatar) {
+      draftCtx.clearRect(0,0,TEX,TEX);
+      draftCtx.drawImage(skinCanvas,0,0);
+      pictureMap.needsUpdate = true;
+      drawStudio();
+    } else {
+      targetSkin = activeSkin();
+      originalData = ctx.getImageData(0,0,TEX,TEX);
+      byId('adjustName').textContent = 'Skin ativa · '+targetSkin.name+' — inclui base e camada externa.';
+      adjustInputs.forEach(input => input.value = 0);
+      showOriginal = false;
+      adjustPreview();
+    }
+    imageStudio.showModal();
+  }
+  byId('avatarBtn').onclick = () => openImageStudio(true);
+  byId('adjustBtn').onclick = () => openImageStudio(false);
+  byId('imageClose').onclick = () => imageStudio.close();
+  imageStudio.addEventListener('keydown',e=>e.stopPropagation());
+  byId('avatarTools').oninput = () => drawStudio();
+  imageStudio.querySelectorAll('[data-crop]').forEach(b => b.onclick = () => {
+    crop = b.dataset.crop;
+    imageStudio.querySelectorAll('[data-crop]').forEach(el=>el.setAttribute('aria-pressed',String(el===b)));
+    drawStudio();
+  });
+  byId('saveAvatar').onclick = () => {
+    const out = drawStudio(1024);
+    downloadDataUrl(out.toDataURL('image/png'),slug(activeSkin().name)+'-avatar.png');
+  };
+  byId('adjustView').onchange = () => drawStudio();
+  imageStudio.querySelectorAll('[data-compare]').forEach(b => b.onclick = () => {
+    showOriginal = b.dataset.compare==='before';
+    adjustPreview();
+  });
+  adjustInputs.forEach(input=>input.oninput = () => { showOriginal = false; adjustPreview(); });
+  byId('clearAdjust').onclick = () => {
+    adjustInputs.forEach(input => input.value=0);
+    showOriginal = false;
+    adjustPreview();
+  };
+  byId('applyAdjust').onclick = () => {
+    imageStudio.close();
+    if (activeSkin()!==targetSkin || showOriginal) return;
+    pushUndo();
+    ctx.putImageData(draftCtx.getImageData(0,0,TEX,TEX),0,0);
+    refreshTexture();
+    flash('Cores aplicadas. Ctrl+Z para desfazer.');
+  };
+
   const capCam = new THREE.PerspectiveCamera(35, 1, 0.1, 500);
 
   function saveBodyImage() {
