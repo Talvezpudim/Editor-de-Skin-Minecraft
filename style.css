@@ -1163,6 +1163,7 @@ body:has(#colorStudio[open]) { overflow: hidden; }
 #markIcon.inactive { opacity: .27; }
 #markIcon.blocked { opacity: .4; outline: 2px dashed #fbbf24; outline-offset: 2px; border-radius: 2px; }
 .mark-warn { margin: 8px 0 0; color: #fbbf24; font-size: 12px; line-height: 1.45; }
+.mark-warn .mini-btn { display: block; margin-top: 8px; color: var(--text); border-color: #fbbf24; }
 .mark-warn[hidden] { display: none; }
 #markMode {
   margin-left: auto;

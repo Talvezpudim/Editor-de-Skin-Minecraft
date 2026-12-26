@@ -2408,6 +2408,27 @@
     markIcon.classList.toggle('blocked', blocked);
     markLabel.title = blocked ? 'O espaço da marca está ocupado: o PNG sai sem a marca.' : markTitle;
   }
+  // A faixa x 24–39, y 0–7 não pertence a nenhuma face do boneco (não aparece no jogo),
+  // então limpar é seguro. Cada skin guarda um passo de desfazer.
+  document.getElementById('markFree').addEventListener('click', () => {
+    let cleared = 0;
+    skins.forEach(sk => {
+      const d = sk.ctx.getImageData(24, 0, 16, 8).data;
+      let used = false;
+      for (let i = 3; i < d.length; i += 4) if (d[i]) { used = true; break; }
+      if (!used) return;
+      sk.undo.push(sk.ctx.getImageData(0, 0, TEX, TEX));
+      if (sk.undo.length > MAX_UNDO) sk.undo.shift();
+      sk.redo.length = 0;
+      sk.ctx.clearRect(24, 0, 16, 8);
+      cleared++;
+    });
+    recomposite();
+    flash(cleared
+      ? 'Faixa liberada em ' + cleared + (cleared === 1 ? ' skin' : ' skins') + '. A marca entra ao baixar o PNG. Ctrl+Z desfaz.'
+      : 'Não havia nada para limpar nas skins.');
+  });
+
   let markQueued = false;
   markHook = () => {
     if (markQueued) return;
