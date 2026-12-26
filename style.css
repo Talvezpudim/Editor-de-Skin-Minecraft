@@ -1161,6 +1161,9 @@ body:has(#colorStudio[open]) { overflow: hidden; }
 #markIcon { width: 33px; height: 24px; image-rendering: pixelated; flex: none; }
 #markIcon.light { background: #ced5df; outline: 3px solid #ced5df; border-radius: 2px; }
 #markIcon.inactive { opacity: .27; }
+#markIcon.blocked { opacity: .4; outline: 2px dashed #fbbf24; outline-offset: 2px; border-radius: 2px; }
+.mark-warn { margin: 8px 0 0; color: #fbbf24; font-size: 12px; line-height: 1.45; }
+.mark-warn[hidden] { display: none; }
 #markMode {
   margin-left: auto;
   font: inherit;
