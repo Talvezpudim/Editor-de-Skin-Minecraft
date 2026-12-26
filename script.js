@@ -272,6 +272,7 @@
 
   // Lembra as últimas escolhas (ferramenta, cor, pincel...) entre uma visita e outra
   let uiReady = false;
+  let markHook = null;         // avisa a seção da marca d'água quando a textura muda
   function remember(key, value) {
     if (!uiReady) return;
     ui[key] = value;
@@ -712,6 +713,7 @@
     invalidate2D();
     schedulePreview();
     scheduleSave();
+    if (markHook) markHook();
   }
 
   function selectSkin(i) {
@@ -2331,6 +2333,9 @@
   // A assinatura pertence à exportação e nunca entra na textura do modelo.
   const markMode = document.getElementById('markMode');
   const markIcon = document.getElementById('markIcon');
+  const markWarn = document.getElementById('markWarn');
+  const markLabel = markIcon.closest('.mark-setting');
+  const markTitle = markLabel.title;
   const markColors = { mint: '#5eead4', white: '#f4f4f3', ink: '#111111' };
   const logo = [
     '..###......',
@@ -2366,6 +2371,7 @@
     markIcon.classList.toggle('light',markMode.value === 'ink');
     markIcon.classList.toggle('inactive',markMode.value === 'off');
     invalidate2D();
+    refreshMarkState();
   }
   if (['mint','ink','white','off'].includes(ui.mark)) markMode.value = ui.mark;
   markMode.onchange = () => {
@@ -2394,6 +2400,20 @@
     }
     return {left:free, existing:false};
   }
+
+  // Deixa visível quando a marca não cabe: antes o aviso só aparecia ao baixar.
+  function refreshMarkState() {
+    const blocked = markMode.value !== 'off' && markPosition().left === null;
+    markWarn.hidden = !blocked;
+    markIcon.classList.toggle('blocked', blocked);
+    markLabel.title = blocked ? 'O espaço da marca está ocupado: o PNG sai sem a marca.' : markTitle;
+  }
+  let markQueued = false;
+  markHook = () => {
+    if (markQueued) return;
+    markQueued = true;
+    requestAnimationFrame(() => { markQueued = false; refreshMarkState(); });
+  };
 
   function pngCanvas() {
     const {left, existing} = markPosition();
