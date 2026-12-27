@@ -2364,16 +2364,68 @@
     markStamps[key] = stamp;
   }
 
+  // Marca "Personagem": arte 8 × 32 na coluna da direita da textura (x 56–63, y 16–47),
+  // outro trecho que não aparece no jogo. As cores são fixas.
+  const artPalette = {a: '#ffd552', b: '#fff7d7', c: '#87320c', d: '#c35808', e: '#ea8808', f: '#ffe16a', g: '#ffb62d', h: '#382014'};
+  const artRows = [
+    '..a.....',
+    '.aba....',
+    '..a...a.',
+    '.....aba',
+    '......a.',
+    '..cccc..',
+    '.cbddde.',
+    '.ddeece.',
+    '.edfgge.',
+    '.gffffg.',
+    '.fhffhg.',
+    'gffffffg',
+    'beggggeb',
+    '.bbbbbb.',
+    '.ceddec.',
+    '.edcede.',
+    '.ge..dc.',
+    '.de..eg.',
+    '..d..ed.',
+    '..g..e..',
+    '..e..g..',
+    '..e..d.e',
+    '..d..e.g',
+    '..g..e..',
+    'e.e..d..',
+    'g.e.....',
+    '..d..e..',
+    '..g..g..',
+    '....e...',
+    '.e..d...',
+    '.g..g...',
+    '....e...'
+  ];
+  const ART_X = 56, ART_Y = 16, ART_W = 8, ART_H = 32;
+  const artGrid = artRows.map(row => [...row].map(ch => ch === '.' ? -1 : parseInt(artPalette[ch].slice(1), 16)));
+  const artStamp = document.createElement('canvas');
+  artStamp.width = ART_W;
+  artStamp.height = ART_H;
+  (function () {
+    const brush = artStamp.getContext('2d');
+    artGrid.forEach((row, y) => row.forEach((rgb, x) => {
+      if (rgb < 0) return;
+      brush.fillStyle = '#' + rgb.toString(16).padStart(6, '0');
+      brush.fillRect(x, y, 1, 1);
+    }));
+  })();
+
   function refreshMarkIcon() {
     const icon = markIcon.getContext('2d');
     icon.clearRect(0,0,markWidth,markHeight);
-    icon.drawImage(markStamps[markMode.value] || markStamps.white,0,0);
+    if (markMode.value === 'art') icon.drawImage(artStamp,0,5,8,8,1,0,8,8);   // rosto do personagem
+    else icon.drawImage(markStamps[markMode.value] || markStamps.white,0,0);
     markIcon.classList.toggle('light',markMode.value === 'ink');
     markIcon.classList.toggle('inactive',markMode.value === 'off');
     invalidate2D();
     refreshMarkState();
   }
-  if (['mint','ink','white','off'].includes(ui.mark)) markMode.value = ui.mark;
+  if (['mint','ink','white','art','off'].includes(ui.mark)) markMode.value = ui.mark;
   markMode.onchange = () => {
     ui.mark = markMode.value;
     saveUI();
@@ -2401,33 +2453,82 @@
     return {left:free, existing:false};
   }
 
+  // Livre (vazio), já presente (igual à arte) ou ocupado por outra coisa.
+  function artPosition() {
+    const map = getFaceMap();
+    for (let y = 0; y < ART_H; y++) {
+      for (let x = 0; x < ART_W; x++) if (map[(ART_Y + y) * TEX + ART_X + x]) return {left:null, existing:false};
+    }
+    const d = compCtx.getImageData(ART_X, ART_Y, ART_W, ART_H).data;
+    let empty = true, same = true;
+    for (let y = 0; y < ART_H; y++) {
+      for (let x = 0; x < ART_W; x++) {
+        const i = (y * ART_W + x) * 4, a = d[i + 3], rgb = artGrid[y][x];
+        if (a) empty = false;
+        if (rgb < 0 ? a !== 0 : !(a === 255 && ((d[i] << 16) | (d[i + 1] << 8) | d[i + 2]) === rgb)) same = false;
+      }
+    }
+    if (empty) return {left:ART_X, existing:false};
+    return same ? {left:ART_X, existing:true} : {left:null, existing:false};
+  }
+
   // Deixa visível quando a marca não cabe: antes o aviso só aparecia ao baixar.
   function refreshMarkState() {
-    const blocked = markMode.value !== 'off' && markPosition().left === null;
+    const mode = markMode.value;
+    const blocked = mode === 'art' ? artPosition().left === null
+      : !!markStamps[mode] && markPosition().left === null;
     markWarn.hidden = !blocked;
     markIcon.classList.toggle('blocked', blocked);
     markLabel.title = blocked ? 'O espaço da marca está ocupado: o PNG sai sem a marca.' : markTitle;
   }
-  // A faixa x 24–39, y 0–7 não pertence a nenhuma face do boneco (não aparece no jogo),
+  // Partes da textura que nenhum modelo usa (nem clássico nem slim): não aparecem no jogo,
   // então limpar é seguro. Cada skin guarda um passo de desfazer.
-  document.getElementById('markFree').addEventListener('click', () => {
-    let cleared = 0;
+  let usableMask = null;
+  function getUsableMask() {
+    if (usableMask) return usableMask;
+    usableMask = new Uint8Array(TEX * TEX);
+    for (const part of PARTS) {
+      const w = part.arm ? 4 : part.w, h = part.h, d = part.d;   // braço clássico = união dos dois modelos
+      for (const [u, v] of [part.base, part.outer]) {
+        for (const [x, y, rw, rh] of [
+          [u + d, v, w, d], [u + d + w, v, w, d],
+          [u, v + d, d, h], [u + d, v + d, w, h], [u + d + w, v + d, d, h], [u + 2 * d + w, v + d, w, h]
+        ]) {
+          for (let j = y; j < y + rh; j++) for (let i = x; i < x + rw; i++) usableMask[j * TEX + i] = 1;
+        }
+      }
+    }
+    return usableMask;
+  }
+
+  function clearUnusable() {
+    const usable = getUsableMask();
+    let touched = 0, pixels = 0;
     skins.forEach(sk => {
-      const d = sk.ctx.getImageData(24, 0, 16, 8).data;
-      let used = false;
-      for (let i = 3; i < d.length; i += 4) if (d[i]) { used = true; break; }
-      if (!used) return;
-      sk.undo.push(sk.ctx.getImageData(0, 0, TEX, TEX));
+      const before = sk.ctx.getImageData(0, 0, TEX, TEX);
+      const img = sk.ctx.getImageData(0, 0, TEX, TEX);
+      const d = img.data;
+      let n = 0;
+      for (let i = 0; i < TEX * TEX; i++) {
+        if (usable[i] || !d[i * 4 + 3]) continue;
+        d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = d[i * 4 + 3] = 0;
+        n++;
+      }
+      if (!n) return;
+      sk.undo.push(before);
       if (sk.undo.length > MAX_UNDO) sk.undo.shift();
       sk.redo.length = 0;
-      sk.ctx.clearRect(24, 0, 16, 8);
-      cleared++;
+      sk.ctx.putImageData(img, 0, 0);
+      touched++;
+      pixels += n;
     });
     recomposite();
-    flash(cleared
-      ? 'Faixa liberada em ' + cleared + (cleared === 1 ? ' skin' : ' skins') + '. A marca entra ao baixar o PNG. Ctrl+Z desfaz.'
-      : 'Não havia nada para limpar nas skins.');
-  });
+    flash(touched
+      ? 'Partes não usáveis limpas em ' + touched + (touched === 1 ? ' skin' : ' skins') + ' (' + pixels + ' pixels). Ctrl+Z desfaz.'
+      : 'Não havia nada para limpar: só há pixels nas partes usadas pelo boneco.');
+  }
+  document.getElementById('markFree').addEventListener('click', clearUnusable);
+  document.getElementById('clearUnusable').addEventListener('click', clearUnusable);
 
   let markQueued = false;
   markHook = () => {
@@ -2437,34 +2538,45 @@
   };
 
   function pngCanvas() {
-    const {left, existing} = markPosition();
-    const stamp = markStamps[markMode.value];
-    if (left === null) {
-      if (stamp) flash('Espaço da marca ocupado. PNG preservado sem adicionar a marca.');
+    const mode = markMode.value;
+    const strip = markPosition(), art = artPosition();
+    const wantArt = mode === 'art', stamp = markStamps[mode];
+    if ((wantArt && art.left === null) || (stamp && strip.left === null)) {
+      flash('Espaço da marca ocupado. PNG preservado sem adicionar a marca.');
       return skinCanvas;
     }
-    if (!stamp && !existing) return skinCanvas;
+    // uma marca do editor que já está na textura e não é a escolhida sai do PNG
+    const dropStrip = strip.existing && !stamp;
+    const dropArt = art.existing && !wantArt;
+    if (!wantArt && !stamp && !dropStrip && !dropArt) return skinCanvas;
     const out = document.createElement('canvas');
     out.width = out.height = TEX;
     const c = out.getContext('2d');
     c.drawImage(skinCanvas,0,0);
-    if (stamp) c.drawImage(stamp,left,0);
-    else for (const [x,y] of markPixels) c.clearRect(left+x,y,1,1);
+    if (dropStrip) for (const [x,y] of markPixels) c.clearRect(strip.left+x,y,1,1);
+    if (dropArt) c.clearRect(ART_X,ART_Y,ART_W,ART_H);
+    if (stamp) c.drawImage(stamp,strip.left,0);
+    if (wantArt) c.drawImage(artStamp,ART_X,ART_Y);
     return out;
   }
 
+  // Na textura 2D a marca aparece por cima da área escura, como será no PNG
   function previewMark() {
-    const {left,existing} = markPosition();
-    const stamp = markStamps[markMode.value];
-    if (left === null) return;
-    if (stamp) {
-      tctx.drawImage(stamp,left*TS,0,markWidth*TS,markHeight*TS);
-    } else if (existing) {
+    const mode = markMode.value;
+    const strip = markPosition(), art = artPosition();
+    const wantArt = mode === 'art', stamp = markStamps[mode];
+    if (strip.existing && !stamp) {
       for (const [x,y] of markPixels) {
-        const a = (left+x)*TS, b = y*TS;
+        const a = (strip.left+x)*TS, b = y*TS;
         for (const source of [checkerCv,maskCv]) tctx.drawImage(source,a,b,TS,TS,a,b,TS,TS);
       }
     }
+    if (art.existing && !wantArt) {
+      const a = ART_X*TS, b = ART_Y*TS, w = ART_W*TS, h = ART_H*TS;
+      for (const source of [checkerCv,maskCv]) tctx.drawImage(source,a,b,w,h,a,b,w,h);
+    }
+    if (stamp && strip.left !== null) tctx.drawImage(stamp,strip.left*TS,0,markWidth*TS,markHeight*TS);
+    if (wantArt && art.left !== null) tctx.drawImage(artStamp,ART_X*TS,ART_Y*TS,ART_W*TS,ART_H*TS);
   }
 
   function draw2D() {
